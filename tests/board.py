@@ -126,6 +126,12 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False):
         store(4, 3)
         store(8, 0xF41D14F0)  # unobserved 96 kHz configuration
         store(0x10, 0x10)
+    elif unsupported == "psc0":
+        load(t0, 0xB0A00000)
+        store(0, 3)
+        store(4, 3)
+        store(8, 0xF41D34F0)  # PSC2's clock must not start PSC0.
+        store(0x10, 0x11)
     elif unsupported == "capture":
         load(t0, 0xA0200080)
         store(0, 0xA7F51904)
@@ -316,6 +322,69 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False):
         load(t0, 0xB4002200)
         check(0x10, 0)
 
+        # PSC0 carries 8 kHz in two slots. Each 2048-byte transfer takes 64 ms.
+        load(t0, 0xB0A00000)
+        for offset, value in ((0, 3), (4, 3), (8, 0xF42C60F0), (0x10, 0x11)):
+            store(offset, value)
+        check(0x14, 0x1333)
+        streams = ((0xB4002600, 0x200100, 0xBEE51904, 0x202000, 0x10A0001C),
+                   (0xB4002700, 0x200140, 0x9FF51904, 0x10A0001C, 0x204000))
+        for action in ("disable", "repoint", "pause", "restart"):
+            report(f"PSC0 {action}\n".encode())
+            if action == "restart":
+                frames(2)  # An idle channel must not inherit the previous deadline.
+            load(t0, 0xA0204000)
+            store(0, 0xDEADBEEF)
+            for channel, descriptor, cmd, source, dest in streams:
+                load(t0, 0xA0000000 + descriptor)
+                for offset, value in ((0, cmd), (4, 2048), (8, source), (16, dest),
+                                      (28, descriptor >> 5)):
+                    store(offset, value)
+                load(t0, channel)
+                store(4, descriptor)
+                store(0, 1)
+                store(0x0C, 1)
+            if action != "restart":
+                frames(1)
+                if action == "pause":
+                    load(t0, 0xB0A00000)
+                    store(0x10, 0x22)
+                    check(0x14, 0x1303)
+                else:
+                    for channel, *_ in streams:
+                        load(t0, channel)
+                        if action == "disable":
+                            store(0, 0)
+                        else:
+                            store(4, 0x200180)
+                frames(5)
+            else:
+                frames(2)
+            for channel, descriptor, cmd, *_ in streams:
+                load(t0, channel)
+                check(0x10, 0)
+                load(t0, 0xA0000000 + descriptor)
+                check(0, cmd)
+            load(t0, 0xA0204000)
+            check(0, 0xDEADBEEF)
+            if action in ("disable", "repoint"):
+                continue
+            if action == "pause":
+                load(t0, 0xB0A00000)
+                store(0x10, 0x11)
+                frames(1)
+            frames(2)  # 50 ms after resume, or 67 ms after a fresh start
+            for channel, descriptor, cmd, *_ in streams:
+                load(t0, channel)
+                check(0x10, 1)
+                store(0x10, 0)
+                load(t0, 0xA0000000 + descriptor)
+                check(0, cmd & 0x7FFFFFFF)
+            load(t0, 0xA0204000)
+            first = 0x10002000 if action == "pause" else 0x10802080
+            check(0, first if mic_tone else 0)
+            check(256, first + 0x00100010 if mic_tone else 0)
+
     if not unsupported:
         report(MARKER)
 
@@ -354,6 +423,8 @@ def check_capture(directory):
     expected_pcm = bytearray(512)
     for offset, value in WORDS:
         struct.pack_into("<I", expected_pcm, offset, value)
+    if (directory / "psc0.raw").read_bytes() != expected_pcm.ljust(2048, b"\0") * 2:
+        raise RuntimeError("PSC0 did not deliver exactly the two completed descriptors")
     with wave.open(str(directory / "sound.wav"), "rb") as wav:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (48000, 2, 2):
             raise RuntimeError("Expected 48 kHz stereo S16LE output")
@@ -389,7 +460,8 @@ def main(executable):
         for mic_tone in (False, True):
             kernel.write_bytes(guest(mic_tone=mic_tone))
             machine = ["-M", "mic-tone=on"] if mic_tone else []
-            capture(command + machine + ["-drive", drive + ",snapshot=on", "-audio",
+            capture(command + machine + ["-chardev", "file,id=psc0-tx,path=psc0.raw",
+                                         "-drive", drive + ",snapshot=on", "-audio",
                                          "wav,path=sound.wav,out.frequency=48000"], directory)
             check_capture(directory)
         kernel.write_bytes(guest(buffered=True))
@@ -402,8 +474,13 @@ def main(executable):
                                 cwd=directory, capture_output=True, timeout=TIMEOUT)
         if result.returncode != 1 or b"snapshot=on" not in result.stderr:
             raise RuntimeError(f"Writable drive exited {result.returncode}: {result.stderr!r}")
+        result = subprocess.run(command + ["-chardev", "null,id=psc0-tx", "-monitor", "none"],
+                                capture_output=True, timeout=TIMEOUT)
+        if result.returncode != 1 or b"psc0-tx requires a file" not in result.stderr:
+            raise RuntimeError(f"Unexpected PSC0 sink result {result.returncode}: {result.stderr!r}")
         for case, operation in (("lcd", b"read32 at 0x15000000"),
                                 ("rate", b"write32 at 0x10a02010"),
+                                ("psc0", b"write32 at 0x10a00010"),
                                 ("capture", b"write32 at 0x1400230c")):
             kernel.write_bytes(guest(unsupported=case))
             result = subprocess.run(command + ["-monitor", "none"],
@@ -411,7 +488,7 @@ def main(executable):
             if result.returncode != 2 or b"unmodelled " + operation not in result.stderr:
                 raise RuntimeError(f"Unexpected {case} exit {result.returncode}: {result.stderr!r}")
     print("PASS: UART2, LCD refresh IRQ, RGB565 screendump, eMMC snapshot "
-          "round-trip, duplex PCM, playback pacing, capture cancellation, silence, tones and unsupported MMIO")
+          "round-trip, PSC0 and PSC2 duplex, playback pacing, DMA cancellation, silence, tones and unsupported MMIO")
 
 
 if __name__ == "__main__":

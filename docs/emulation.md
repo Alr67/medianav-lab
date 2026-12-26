@@ -64,7 +64,7 @@ export PIP_FIND_LINKS="$PWD/build/wheels"
 rom/build-qemu.sh build/qemu-11.1.4.tar.xz
 ```
 
-The synthetic board test needs no firmware. It verifies UART output, LCD interrupts, RGB565 scanout, an eMMC snapshot round-trip and simultaneous playback and capture. It checks silence, test tones, cancellation before a pending DMA write and playback timing with an 8 kHz output buffer. A writable eMMC, an invalid capture destination, an unknown audio clock and an unsupported register must all fail.
+The synthetic board test needs no firmware. It verifies UART output, LCD interrupts, RGB565 scanout, an eMMC snapshot round-trip and simultaneous playback and capture. It checks silence, numbered test tones, cancellation, pause and restart on both audio devices, and playback timing with an 8 kHz output buffer. A writable eMMC, an invalid capture destination, an unknown audio clock and an unsupported register must all fail.
 
 ## Choose a boot path
 
@@ -73,7 +73,7 @@ The synthetic board test needs no firmware. It verifies UART output, LCD interru
 | `--desktop --display` | The CE desktop with **My Device** and **Recycle Bin**. No disk or compiler for Windows CE is required. |
 | `--desktop --usb private/stick.img --display` | A raw USB image appears as **MD** under **My Device** after enumeration. The USB device is read-only. |
 | `--desktop --usb private/stick.img --display --sound` | Enable the primary stereo output through SDL. Start at low host volume. The default is muted. |
-| `--mic-tone` | Feed a synthetic 1 kHz left and 500 Hz right signal to CE recording programs. The default input is silence. Neither mode opens the host microphone. |
+| `--mic-tone` | Feed synthetic tones to both CE recording devices. Device 0 receives 1 kHz left and 500 Hz right. Device 1 receives a mix of 2 kHz and 250 Hz. The default input is silence. Neither mode opens the host microphone. |
 | `--demo --display` | The original ULC launcher starts the lab dashboard from a synthetic eMMC. Build [the Windows CE app](development.md#build-the-windows-ce-app) first. |
 | `--demo --player private/SnurkPlayer.exe --usb build/media.img --display` | The dashboard launches a separate player from the eMMC. [Build the app and video stick](development.md#launch-the-player-from-the-dashboard) first. |
 | `--storage private/backup --display` | Rebuild a temporary four-partition disk from [unpacked folders](#boot-from-unpacked-storage). The guest can execute programs in those folders. |
@@ -129,6 +129,7 @@ make test-usb IMAGE=private/NK.bin
 make test-storage IMAGE=private/NK.bin
 make test-audio IMAGE=private/NK.bin
 make test-mic IMAGE=private/NK.bin
+make test-duplex IMAGE=private/NK.bin
 ```
 
 | Check | Additional tools | Evidence |
@@ -139,6 +140,7 @@ make test-mic IMAGE=private/NK.bin
 | `test-storage` | Windows CE toolchain, sfdisk, mtools | CE reads a distinct marker on each of four volumes, then creates, flushes, reopens and verifies a 4 KiB file on each. The base disk's full SHA-256 is unchanged after exit. |
 | `test-audio` | Windows CE toolchain, sfdisk, mtools | Nine half-second waveOut clips. The test checks every channel sign at 48 kHz, the pitch after rate changes, mono duplication and total duration. |
 | `test-mic` | Same as `test-audio` and the [Android Auto source checkout](development.md#check-android-auto-components) | The upstream audio thread plays a synthetic speech clip and captures 48 kHz mono through CE. The test checks the resulting 16 kHz blocks, timing, continuity, both input tones and 400 Hz output. |
+| `test-duplex` | Same as `test-audio` | Both CE wave devices play and record together for half a second. The guest checks input samples and completion times. The host checks both output streams. |
 | [`test-player` and `test-player-h264`](development.md#play-video-through-windows-ce) | External player, GStreamer, mtools and optionally x264 | Video starts over USB, pauses, resumes and closes. The AVI test measures both audio channels. |
 | [`test-media` and `test-media-sdl`](development.md#verify-playback-and-removal) | `test-boot` tools, external player, GStreamer and x264. SDL2 for the second test. | The CE dashboard launches both videos, handles removal and reinsertion, and returns to the same screen. |
 
@@ -153,18 +155,24 @@ The [board](../rom/medianav.c) hands control directly to the kernel. The firmwar
 | [Display](../rom/display.c) | `0x15000000`, one 800 × 480 RGB565 window, virtual refresh interrupt | Other modes blank the output. Mali initialization is partial. No GPU rendering, video accelerator or camera overlays. |
 | [Touch](../rom/touch.c) | PSC3 at `0x10a03000`, 12-bit samples consistent with a [MAX11803](https://www.analog.com/en/products/max11803.html), interrupt 67 | Empirical single-pointer calibration for this image. GPIO 35 is held high. |
 | [Storage](../rom/storage.c) | SD0 at `0x10600000`, [DMA](../rom/dma.c) channels at `0x14002000`, controller at `0x14003000` | Observed descriptor formats and order, 512-byte blocks, transfers up to 16 KiB per descriptor |
-| [Audio](../rom/dma.c) | PSC2 TX and RX at `0x10a0201c`, descriptor DMA, interrupt 75. CE uses stereo S16LE on the bus. | Up to 4 KiB per descriptor. Synthetic input only. No second device, analogue codec or vehicle amplifier. |
+| [Audio](../rom/dma.c) | PSC2 at `0x10a0201c` and PSC0 at `0x10a0001c` each transfer two S16LE slots per frame over DMA, interrupt 75. | Up to 4 KiB per descriptor. Synthetic input only. No analogue codec or vehicle amplifier. |
 | USB | EHCI at `0x14020000`, OHCI at `0x14020400` and `0x14020800`, configuration at `0x14021000` | A QEMU USB mass-storage device has been exercised. Device mode reports no cable. No phone or host USB passthrough. |
 | Other peripherals | Partial configuration registers for the serial controllers, clocks and media devices | No tuner, Bluetooth calls, live CAN or steering wheel inputs |
 
 ### Audio clocks and capture
 
-The [Linux Alchemy controller definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_psc.h) and [descriptor definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_dbdma.h) help identify the registers. The board recognizes the settings observed for 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000 Hz. QEMU resamples playback to 48 kHz. Stopping a channel can leave one local PCM copy to drain. Closing and reopening immediately can cut the queued tail.
+The [Linux Alchemy controller definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_psc.h) and [descriptor definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_dbdma.h) help identify the registers. The primary controller (PSC2, wave device 0) recognizes the settings observed for 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000 Hz. QEMU resamples playback to 48 kHz. Stopping a channel can leave one local PCM copy to drain. Closing and reopening immediately can cut the queued tail.
 
-At 48 kHz the synthetic tones include a small DC offset. It increases by 16 sample units every 3072 frames and resets after 64 blocks. Both channels carry the same offset so the microphone test can detect a dropped or repeated block after mono mixing and filtering.
+The second controller (PSC0, wave device 1) uses a separate 8 kHz clock. CE sends the same mono sample to both slots and records the average of the two inputs. The runner discards this output. Only the tests request a temporary raw PCM file through a QEMU file chardev named `psc0-tx`. Neither controller takes input from the host microphone.
+
+When CE disables a PSC0 DMA channel, the model discards its unfinished descriptor. Tests observed 32 to 96 missing frames at the end of playback. The [duplex test](../tests/duplex_wince.c) requires all 4,000 ramp samples on both slots and permits up to 96 missing frames only in the trailing silence. This cannot tell how much of a pending descriptor the physical device would play.
+
+The synthetic tones carry a small DC offset that increases by 16 sample units per block and resets every 64 blocks. Both slots carry the same offset to detect dropped or repeated blocks after mono mixing. Blocks span 3,072 frames at 48 kHz on PSC2 and 64 frames at 8 kHz on PSC0. Other PSC2 rates have no offset.
 
 CE's first open stream on device zero selects the shared PSC2 clock in this image. With 48 kHz capture opened first, 16 kHz speech playback still has the expected pitch. In the reverse order, a requested 48 kHz input delivers 3072 samples about every 192 ms instead of 64 ms. This can triple the pitch when a program assumes 48 kHz. The result is specific to this guest and model. Speaker wiring, microphone routing and the physical volume scale remain unknown.
 
 The `--sound` path uses [QEMU clock alignment](https://www.qemu.org/docs/master/system/invocation.html) and requests 512 [SDL sample frames](https://wiki.libsdl.org/SDL2/SDL_OpenAudioDevice) at 48 kHz. With the default buffer on this host the audio clock fell behind and the AVI picture could freeze after pause. The DMA controller limits playback completion to at most 20 ms ahead of the virtual sample clock, even when SDL consumes the entire buffer early. A slow host can still produce audible gaps or a warning that the guest is running late. WAV capture and muted runs use the original virtual clock.
+
+Use the WAV backend in `test-duplex` for repeatable timing checks. While CE catches up with host time, SDL can deliver complete audio but miss the guest timing window. In one run immediately after boot, CE reported device 0 playback completion after 570 ms while 413 ms elapsed on the host. A separate SDL disk capture contained all 24,000 stereo frames. Starting the same four streams after two seconds of guest idle gave 462 ms in CE and 457 ms on the host. These are local observations with simulated audio devices.
 
 Virtual instruction time is independent of physical performance. Passing a regression test here cannot establish camera priority, recovery after power loss, driving safety or timing on a particular head unit.

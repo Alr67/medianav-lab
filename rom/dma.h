@@ -12,5 +12,6 @@ bool medianav_dma_read(MediaNavDma *s, uint64_t addr, uint32_t *value);
 bool medianav_dma_write(MediaNavDma *s, uint64_t addr, uint32_t value);
 void medianav_dma_tx(MediaNavDma *s, unsigned rate);
 void medianav_dma_rx(MediaNavDma *s, unsigned rate);
+void medianav_dma_psc0(MediaNavDma *s, bool rx, bool run);
 
 #endif

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Boot CE with a synthetic eMMC and check storage, PCM playback or capture."""
+"""Boot CE with a synthetic eMMC and check storage, PCM playback, capture or duplex."""
 
 import hashlib
 import os
@@ -92,6 +92,32 @@ def check_speech(path):
         raise RuntimeError(f"Expected 400 Hz speech test tone, got {edges} edges in 500 ms")
 
 
+def check_duplex(sound, playback):
+    # Device 0: 24,000 frames whose level steps every 1,024, scaled by one CE gain.
+    frames = pcm(sound)
+    if len(frames) < 24000 or any(frame != (0, 0) for frame in frames[24000:]):
+        raise RuntimeError(f"Expected 24,000 device 0 frames, got {len(frames)}")
+    source = []
+    for i in range(24000):
+        step = i // 1024 * 128
+        source.append(((2048 + step) * (1 if i % 48 < 24 else -1),
+                       (1024 + step) * (1 if i % 96 < 48 else -1)))
+    gain = (sum(abs(left) for left, _ in frames[:24000])
+            / sum(abs(left) for left, _ in source))
+    if gain < 0.1:
+        raise RuntimeError(f"Device 0 output is missing or too quiet, gain {gain:.3f}")
+    for i, (frame, want) in enumerate(zip(frames, source)):
+        if any(abs(got - gain * level) > 2 for got, level in zip(frame, want)):
+            raise RuntimeError(f"Device 0 output differs at frame {i}: {frame}")
+    # Device 1: both slots carry the mono sample. 4,000 samples, then 256 of silence.
+    # CE cancels its last DMA blocks, so up to 96 frames of that silence may be missing.
+    slots = list(struct.iter_unpack("<hh", playback.read_bytes()))
+    source = [(i, i) for i in range(1, 4001)] + [(0, 0)] * 256
+    if len(slots) < len(source) - 96 or slots != source[:len(slots)]:
+        first = next((i for i, (a, b) in enumerate(zip(slots, source)) if a != b), None)
+        raise RuntimeError(f"Device 1 output has {len(slots)} frames, first difference {first}")
+
+
 def main(qemu, image, mode):
     build = ROOT / "build"
     with tempfile.TemporaryDirectory(prefix=mode + "-", dir=build) as tmp:
@@ -100,6 +126,7 @@ def main(qemu, image, mode):
         kernel.write_bytes(load_kernel(image))
         program = build / f"{mode}-check.exe"
         sound = directory / "sound.wav"
+        playback = directory / "psc0.raw"
         audio = "none"
         if mode == "storage":
             backup = directory / "backup"
@@ -115,8 +142,13 @@ def main(qemu, image, mode):
         else:
             disk = make_demo(directory, program)
             audio = "wav,path=" + str(sound).replace(",", ",,")
-        with subprocess.Popen(board_command(qemu, kernel, disk, False, audio=audio,
-                                            mic_tone=mode == "mic"),
+        command = board_command(qemu, kernel, disk, False, audio=audio,
+                                mic_tone=mode in ("mic", "duplex"))
+        if mode == "duplex":
+            # QEMU discards device 1 playback unless this chardev exists.
+            path = str(playback).replace(",", ",,")
+            command += ["-chardev", "file,id=psc0-tx,path=" + path]
+        with subprocess.Popen(command,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT,
                               env={**os.environ, "TMPDIR": str(directory)}) as vm:
@@ -136,6 +168,9 @@ def main(qemu, image, mode):
         elif mode == "mic":
             check_speech(sound)
             print("PASS: Android Auto audio module on CE, 400 Hz playback and 16 kHz mic callbacks")
+        elif mode == "duplex":
+            check_duplex(sound, playback)
+            print("PASS: CE wave devices 0 and 1 playing and recording together")
         else:
             if sha256(disk) != before:
                 raise RuntimeError("The synthetic eMMC image changed despite snapshot=on")
@@ -144,6 +179,6 @@ def main(qemu, image, mode):
 
 if __name__ == "__main__":
     install_exit_handlers()
-    if len(sys.argv) != 4 or sys.argv[3] not in ("storage", "audio", "mic"):
-        sys.exit(f"Usage: {sys.argv[0]} path/to/qemu-system-mipsel path/to/nk.bin storage|audio|mic")
+    if len(sys.argv) != 4 or sys.argv[3] not in ("storage", "audio", "mic", "duplex"):
+        sys.exit(f"Usage: {sys.argv[0]} path/to/qemu-system-mipsel path/to/nk.bin storage|audio|mic|duplex")
     main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

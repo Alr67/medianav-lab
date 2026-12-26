@@ -478,13 +478,29 @@ static void lab_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
             uint32_t *p = s->psc[(addr - PSC) >> 12];
             switch (addr & 4095) {
             case 0: case 4: case 8: case 12: case 0x20:
-                if (p == s->psc[2] && p[5] && (addr & 4095) <= 8 &&
+                if ((p == s->psc[0] || p == s->psc[2]) && p[5] && (addr & 4095) <= 8 &&
                     p[(addr & 4095) / 4] != value) {
                     break;
                 }
                 p[(addr & 4095) / 4] = value;
                 return;
             case 0x10:
+                /* PSC0 runs only in the one format CE programs. */
+                if (p == s->psc[0] && (p[0] & 7) == 3 && !(value & ~0x77U)) {
+                    if ((value & 0x11) &&
+                        (p[0] != 3 || p[1] != 3 || p[2] != 0xf42c60f0)) {
+                        break;
+                    }
+                    if (value & 3) {
+                        medianav_dma_psc0(s->dma, false, value & 1);
+                        p[5] = (p[5] & ~0x10U) | ((value & 1) << 4);
+                    }
+                    if (value & 0x30) {
+                        medianav_dma_psc0(s->dma, true, value & 0x10);
+                        p[5] = (p[5] & ~0x20U) | ((value & 0x10) << 1);
+                    }
+                    return;
+                }
                 if (p == s->psc[2] && (p[0] & 7) == 3 && !(value & ~0x77U)) {
                     unsigned rate = psc2_rate(p);
                     if ((value & 0x11) && !rate) {
