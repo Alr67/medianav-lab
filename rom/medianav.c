@@ -23,6 +23,7 @@
 #include "display.h"
 #include "touch.h"
 #include "dma.h"
+#include "uart.h"
 
 #define RAM_SIZE (256 * MiB)
 #define IMAGE_OFFSET 0x00100000
@@ -49,13 +50,14 @@ typedef struct {
 
 struct Lab {
     MachineState parent_obj;
-    bool mic_tone;
+    bool mic_tone, gps_sim;
     MIPSCPU *cpu;
     MediaNavStorage *storage;
     MediaNavDma *dma;
     MemoryRegion io, media;
     bool stopped;
-    uint32_t uart[4][11], enable[4], scratch[2], counter;
+    MediaNavUart *uart3;
+    uint32_t uart[3][11], enable[3], scratch[2], counter;
     Counter rtc, toy;
     uint32_t clocks[3], psc[4][9];
     QEMUTimer *frame;
@@ -66,7 +68,7 @@ struct Lab {
     uint8_t rx[2], rx_count;
     uint32_t gpu_mmu[2][9], gp[28], pp[18];
     uint32_t otg[0x820 / 4], usb[51], vss[12];
-    uint32_t pin[128], mask[4], pending[4], level2, gpic_dma;
+    uint32_t pin[128], mask[4], pending[4], level[4], gpic_dma;
 };
 
 static void unsupported(Lab *s, hwaddr addr, unsigned size, bool write)
@@ -106,14 +108,15 @@ static void touch_irq(void *opaque, int index, int level)
     }
 }
 
-/* A level source in bank 2 stays asserted until the device releases it. */
+/* A level source stays asserted until the device releases it. */
 static void level_irq(void *opaque, int pin, int level)
 {
     Lab *s = opaque;
-    uint32_t bit = 1U << (pin - 64);
+    unsigned bank = pin / 32;
+    uint32_t bit = 1U << (pin % 32);
 
-    s->level2 = (s->level2 & ~bit) | (level ? bit : 0);
-    s->pending[2] = (s->pending[2] & ~bit) | (s->level2 & bit);
+    s->level[bank] = (s->level[bank] & ~bit) | (level ? bit : 0);
+    s->pending[bank] = (s->pending[bank] & ~bit) | (s->level[bank] & bit);
     route_irq(s);
 }
 
@@ -306,7 +309,11 @@ static uint64_t lab_read(void *opaque, hwaddr addr, unsigned size)
                     ((p[2] & (1 << 26)) ? 2 : 0);
             }
         }
-        if (addr >= UART && addr < UART + 0x4000) {
+        if (addr >= UART + 0x3000 && addr < UART + 0x4000 &&
+            medianav_uart_read(s->uart3, addr & 4095, &data)) {
+            return data;
+        }
+        if (addr >= UART && addr < UART + 0x3000) {
             unsigned n = (addr - UART) >> 12;
             switch (addr & 4095) {
             case 0: case 0x20: return 0;
@@ -546,7 +553,11 @@ static void lab_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
             case 0x18: p[6] &= ~value; return;
             }
         }
-        if (addr >= UART && addr < UART + 0x4000) {
+        if (addr >= UART + 0x3000 && addr < UART + 0x4000 &&
+            medianav_uart_write(s->uart3, addr & 4095, value)) {
+            return;
+        }
+        if (addr >= UART && addr < UART + 0x3000) {
             unsigned n = (addr - UART) >> 12;
             switch (addr & 4095) {
             case 4:
@@ -605,8 +616,8 @@ static void lab_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
             return;
         }
         if (addr >= GPIC + 0x20 && addr < GPIC + 0x30) {
-            s->pending[(addr - GPIC - 0x20) / 4] &= ~value;
-            s->pending[2] |= s->level2;
+            unsigned bank = (addr - GPIC - 0x20) / 4;
+            s->pending[bank] = (s->pending[bank] & ~value) | s->level[bank];
             route_irq(s);
             return;
         }
@@ -653,6 +664,10 @@ static void lab_init(MachineState *ms)
     s->lcd[1] = (1U << 31) | (799U << 19) | (479U << 8);
     lcd_refresh(s);
     s->touch = medianav_touch_init(qemu_allocate_irq(touch_irq, s, 0));
+    s->uart3 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 27));
+    if (s->gps_sim) {
+        medianav_gps_init(s->uart3);
+    }
     init_usb(s);
     qemu_register_reset(handoff, s);
     if (ms->ram_size != RAM_SIZE || !ms->kernel_filename) {
@@ -691,9 +706,25 @@ static void set_mic_tone(Object *obj, bool value, Error **errp)
     s->mic_tone = value;
 }
 
+static bool get_gps_sim(Object *obj, Error **errp)
+{
+    return MEDIANAV_MACHINE(obj)->gps_sim;
+}
+
+static void set_gps_sim(Object *obj, bool value, Error **errp)
+{
+    Lab *s = MEDIANAV_MACHINE(obj);
+    if (s->uart3) {
+        error_setg(errp, "Set gps-sim before machine initialization");
+        return;
+    }
+    s->gps_sim = value;
+}
+
 static void lab_machine(MachineClass *mc)
 {
     object_class_property_add_bool(OBJECT_CLASS(mc), "mic-tone", get_mic_tone, set_mic_tone);
+    object_class_property_add_bool(OBJECT_CLASS(mc), "gps-sim", get_gps_sim, set_gps_sim);
     mc->desc = "Media Nav Evolution lab (partial Au13xx, direct entry)";
     mc->init = lab_init;
     mc->default_cpu_type = MIPS_CPU_TYPE_NAME("au13xx-lab");

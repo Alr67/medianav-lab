@@ -35,15 +35,16 @@ if [ ! -f "$src/.medianav" ]; then
     mv -T "$tmp" "$src"
     trap - EXIT
 fi
-# Register the optional USB fixture in new and already configured source trees.
-fixture=usb-lab-aoa.c
-if [ ! -e "$src/hw/mips/$fixture" ]; then
-    ln -s "$PWD/rom/$fixture" "$src/hw/mips/$fixture"
-fi
-if ! grep -Fq "mips_ss.add(files('$fixture'))" "$src/hw/mips/meson.build"; then
-    sed -i "/^hw_arch +=/i mips_ss.add(files('$fixture'))" "$src/hw/mips/meson.build"
-fi
-printf '%s\n' CONFIG_USB_EHCI_SYSBUS=y CONFIG_USB_OHCI_SYSBUS=y CONFIG_SD=y \
+# Register new peripherals in both fresh and previously configured trees.
+for file in usb-lab-aoa.c uart.c uart.h gps.c; do
+    if [ ! -e "$src/hw/mips/$file" ]; then
+        ln -s "$PWD/rom/$file" "$src/hw/mips/$file"
+    fi
+    if [ "${file##*.}" = c ] && ! grep -Fq "mips_ss.add(files('$file'))" "$src/hw/mips/meson.build"; then
+        sed -i "/^hw_arch +=/i mips_ss.add(files('$file'))" "$src/hw/mips/meson.build"
+    fi
+done
+printf '%s\n' CONFIG_USB_EHCI_SYSBUS=y CONFIG_USB_OHCI_SYSBUS=y CONFIG_SD=y CONFIG_SERIAL=y \
     CONFIG_GENERIC_LOADER=y CONFIG_USB_STORAGE_CLASSIC=y > "$src/configs/devices/mipsel-softmmu/medianav.mak"
 sdl=--disable-sdl
 if pkg-config --exists sdl2; then

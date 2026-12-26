@@ -54,7 +54,7 @@ rom/build-qemu.sh build/qemu-11.1.4.tar.xz
 make test-rom
 ```
 
-The [build script](../rom/build-qemu.sh) checks a pinned SHA-256 digest before extracting the [QEMU release](https://www.qemu.org/download/). The digest was recorded after verifying the upstream signature. The script links the lab sources into the local extraction and builds just the MIPS little-endian system target. It uses four jobs by default. Set `JOBS` or `PYTHON` to change the build parallelism or interpreter. To rebuild after a C change, run `ninja -C build/qemu qemu-system-mipsel`.
+The [build script](../rom/build-qemu.sh) checks a pinned SHA-256 digest before extracting the [QEMU release](https://www.qemu.org/download/). The digest was recorded after verifying the upstream signature. The script links the lab sources into the local extraction and builds just the MIPS little-endian system target. It uses four jobs by default. Set `JOBS` or `PYTHON` to change the build parallelism or interpreter. Rerun the script after adding a device or updating the checkout. For edits to existing C files, run `ninja -C build/qemu qemu-system-mipsel`.
 
 If QEMU reports missing Python packages during its offline setup, make the wheels available locally with the same Python interpreter. Then repeat the build command.
 
@@ -64,7 +64,7 @@ export PIP_FIND_LINKS="$PWD/build/wheels"
 rom/build-qemu.sh build/qemu-11.1.4.tar.xz
 ```
 
-The synthetic board test needs no firmware. It verifies UART output, LCD interrupts, RGB565 scanout, an eMMC snapshot round-trip and simultaneous playback and capture. It checks silence, numbered test tones, cancellation, pause and restart on both audio devices, and playback timing with an 8 kHz output buffer. A writable eMMC, an invalid capture destination, an unknown audio clock and an unsupported register must all fail.
+The synthetic board test needs no firmware. It verifies UART output, UART3 loopback, FIFO overrun, interrupt acknowledgement, the two [simulated GPS](#synthetic-gps) sentences, LCD interrupts, RGB565 scanout, an eMMC snapshot round-trip and simultaneous playback and capture. It checks silence, numbered test tones, cancellation, pause and restart on both audio devices, and playback timing with an 8 kHz output buffer. A writable eMMC, an invalid capture destination, an unknown audio clock and an unsupported register must all fail.
 
 ## Choose a boot path
 
@@ -74,6 +74,7 @@ The synthetic board test needs no firmware. It verifies UART output, LCD interru
 | `--desktop --usb private/stick.img --display` | A raw USB image appears as **MD** under **My Device** after enumeration. The USB device is read-only. |
 | `--desktop --usb private/stick.img --display --sound` | Enable the primary stereo output through SDL. Start at low host volume. The default is muted. |
 | `--mic-tone` | Feed synthetic tones to both CE recording devices. Device 0 receives 1 kHz left and 500 Hz right. Device 1 receives a mix of 2 kHz and 250 Hz. The default input is silence. Neither mode opens the host microphone. |
+| `--gps-sim` | Send a [synthetic GPS fix](#synthetic-gps) every second to `COM4:`. The default input is silent. The host's location stays private. |
 | `--demo --display` | The original ULC launcher starts the lab dashboard from a synthetic eMMC. Build [the Windows CE app](development.md#build-the-windows-ce-app) first. |
 | `--demo --player private/SnurkPlayer.exe --usb build/media.img --display` | The dashboard launches a separate player from the eMMC. [Build the app and video stick](development.md#launch-the-player-from-the-dashboard) first. |
 | `--storage private/backup --display` | Rebuild a temporary four-partition disk from [unpacked folders](#boot-from-unpacked-storage). The guest can execute programs in those folders. |
@@ -154,12 +155,21 @@ The [board](../rom/medianav.c) hands control directly to the kernel. The firmwar
 | --- | --- | --- |
 | [CPU](../rom/au13xx.inc), RAM | Single little-endian MIPS32r1 core, 256 MiB RAM at zero, 256 MiB video and media bank at `0x30000000`, entry `0x80100004` | Approximate Alchemy profile, pre-initialized RAM, no boot ROM or cold power sequence |
 | System, UART, GPIC | `0x10900000` clocks and counters, `0x10100000` UART group, `0x10200000` interrupt routing | Synthetic pin states and timing. UART2 produces printable diagnostic output. No MICOM peer. |
+| [UART3](../rom/uart.c) | `0x10103000`, GPIC 27. The CE `au16550.dll` driver opens `COM4:` at 9600 baud, 8N1. | 16550A receive FIFO and a simulated source. No connection to a serial port on the host. |
 | [Display](../rom/display.c) | `0x15000000`, one 800 × 480 RGB565 window, virtual refresh interrupt | Other modes blank the output. Mali initialization is partial. No GPU rendering, video accelerator or camera overlays. |
 | [Touch](../rom/touch.c) | PSC3 at `0x10a03000`, 12-bit samples consistent with a [MAX11803](https://www.analog.com/en/products/max11803.html), interrupt 67 | Empirical single-pointer calibration for this image. GPIO 35 is held high. |
 | [Storage](../rom/storage.c) | SD0 at `0x10600000`, [DMA](../rom/dma.c) channels at `0x14002000`, controller at `0x14003000` | Observed descriptor formats and order, 512-byte blocks, transfers up to 16 KiB per descriptor |
 | [Audio](../rom/dma.c) | PSC2 at `0x10a0201c` and PSC0 at `0x10a0001c` each transfer two S16LE slots per frame over DMA, interrupt 75. | Up to 4 KiB per descriptor. Synthetic input only. No analogue codec or vehicle amplifier. |
 | USB | EHCI at `0x14020000`, OHCI at `0x14020400` and `0x14020800`, configuration at `0x14021000` | CE reads USB storage. The [MIPS](development.md#exercise-usb-on-mips-without-a-rom) and [CE](development.md#return-the-usb-port-to-windows-ce) tests add an optional synthetic AOA peer. Device mode reports no cable. No phone or host USB passthrough. |
 | Other peripherals | Partial configuration registers for the serial controllers, clocks and media devices | No tuner, Bluetooth calls, live CAN or steering wheel inputs |
+
+### Synthetic GPS
+
+In the tested image, the active `COM4:` device maps to `Drivers\BuiltIn\Serial4`. Opening it enabled GPIC 27 and wrote the divisor `0x35b` to `0x10103028`. The [Linux Au1300 definitions](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/arch/mips/include/asm/mach-au1x00/au1000.h#L66-L115) and [Alchemy serial driver](https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/tty/serial/8250/8250_rt288x.c#L15-L62) identify UART3 and its register layout. The [EvoTech GPS driver](https://github.com/yosicovich/MediaNavMods/blob/5400541e340e6368a7fbd86c4ccd14d3768694b9/ce/medianav/mods/GPS_driver/GPS_driver.cpp#L28-L72) defaults to this port and speed.
+
+`--gps-sim` enables an independent [test source](../rom/gps.c). It transmits a stationary position near the Eiffel Tower using [RMC and GGA](https://gpsd.gitlab.io/gpsd/NMEA.html) with the simulation indicators `S` and `8`. UTC starts at noon on 1 January 2026 and follows QEMU virtual time. Bytes are spaced by ten bits at 9600 baud. The model drops input outside 8N1 or a 3% baud tolerance. It discards guest transmissions.
+
+The port can overrun when an application closes it while the source keeps transmitting. Clear any prior line errors when opening the port. Treat new errors as a reason to discard partial data and resynchronize. The exact receiver protocol, startup and timing on a physical unit remain unknown.
 
 ### Audio clocks and capture
 

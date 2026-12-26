@@ -122,6 +122,15 @@ class RunTests(unittest.TestCase):
                 process.assert_not_called()
         self.assertEqual(self.leftovers(), [])
 
+    def test_synthetic_gps_uses_only_the_machine_option(self):
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as vm:
+            self.assertEqual(self.boot("--gps-sim", "--mic-tone")[0], 0)
+        command = vm.call_args.args[0]
+        self.assertIn("medianav,mic-tone=on,gps-sim=on", command)
+        self.assertNotIn("-chardev", command)
+        self.assertEqual(command[command.index("-serial") + 1], "none")
+        self.assertEqual(command[command.index("-nic") + 1], "none")
+
     def test_rejects_bad_images_and_options(self):
         with mock.patch("subprocess.run") as process:
             for data in (bootable(entry=0x80100100), b"not an image"):

@@ -30,7 +30,7 @@ ORIGINAL = b"\x5a" * 512
 WORDS = ((0, 0x12345678), (4, 0xA5C3F00F), (256, 0xDEADBEEF), (508, 0x0BADCAFE))
 
 
-def guest(unsupported=None, *, mic_tone=False, buffered=False):
+def guest(unsupported=None, *, mic_tone=False, buffered=False, gps=None):
     # The board loads the raw image at 0x80100000 and enters at +4.
     code = [0]
     zero, t0, t1, t2 = 0, 8, 9, 10
@@ -74,7 +74,52 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False):
         for byte in message:
             store(4, byte)
 
-    if buffered:
+    if gps is not None:
+        uart, gpic = 0xB0103000, 0xB0200000
+        load(t0, gpic)
+        store(0x40, 1 << 27)
+        load(t0, uart)
+        for offset, value in ((0x100, 3), (0x14, 3), (0x28, 0x35B), (0x10, 0x2F), (8, 5)):
+            store(offset, value)
+        check(0x28, 0x35B)
+        check(0x14, 3)
+        check(0x10, 0x29)
+        store(0x18, 0x10)  # 16550 loopback, separate TX and RX addresses
+        store(4, 0xA5)
+        load(t0, gpic)
+        check(0x30, 27)
+        store(0x20, 1 << 27)  # Acknowledge while data is still available.
+        check(0x30, 27)
+        load(t0, uart)
+        check(0, 0xA5)
+        load(t0, gpic)
+        check(0x30, 0xFF)
+        load(t0, uart)
+        for byte in range(17):
+            store(4, byte)
+        check(0x1C, 0x63)  # 16 bytes queued and one overrun
+        check(0x1C, 0x61)
+        check(0, 0)
+        store(0x100, 0)
+        check(8, 0)
+        check(0x1C, 0x60)
+        store(0x100, 3)
+        store(0x18, 0)
+        store(0x10, 0x2F)
+        if gps:
+            store(0x28, 0x6B7)  # No 9600 baud input at 4800.
+        frames(75)
+        load(t0, uart)
+        check(0x1C, 0x60)  # Also silent by default at the correct speed.
+        if gps:
+            store(0x28, 0x35B)
+            # Poll with interrupts disabled. The second fix starts at 2 s.
+            for byte in (b"$GPRMC,120002.00,A,4851.5040,N,00217.6700,E,0.0,0.0,010126,,,S*45\r\n"
+                         b"$GPGGA,120002.00,4851.5040,N,00217.6700,E,8,08,0.9,35.0,M,47.0,M,,*5C\r\n"):
+                wait_bit(0x1C)
+                check(0, byte)
+                check(0x1C, 0x60)
+    elif buffered:
         # Downsample 48 kHz to an 8 kHz sink, then switch to native 8 kHz.
         # Both descriptors fit the empty host ring, but the second spans 128 ms.
         for action in ("downsample", "play", "pause", "disable", "repoint"):
@@ -457,8 +502,9 @@ def main(executable):
     with tempfile.TemporaryDirectory(prefix="medianav-board-", dir="build") as tmp:
         directory = Path(tmp).resolve()
         kernel = directory / "guest.bin"
-        command = [str(Path(executable).resolve()), "-M", "medianav", "-kernel", str(kernel),
-                   "-display", "none", "-icount", "shift=3,sleep=off"]
+        base = [str(Path(executable).resolve()), "-M", "medianav", "-kernel", str(kernel),
+                "-display", "none"]
+        command = base + ["-icount", "shift=3,sleep=off"]
         disk = directory / "synthetic.img"
         with disk.open("wb") as image:
             image.truncate(4 << 30)  # sparse
@@ -475,6 +521,12 @@ def main(executable):
             check_capture(directory)
         kernel.write_bytes(guest(buffered=True))
         run_guest(command + ["-audio", "none,out.frequency=8000"], directory, MARKER, screen=True)
+        for gps in (False, True):
+            kernel.write_bytes(guest(gps=gps))
+            machine = ["-M", "gps-sim=on"] if gps else []
+            # Move through two seconds of UART polling at 128 ns per instruction.
+            run_guest(base + machine + ["-icount", "shift=7,sleep=off", "-audio", "none"],
+                      directory, MARKER)
         with disk.open("rb") as image:
             image.seek(SECTOR * 512)
             if image.read(512) != ORIGINAL:
@@ -496,7 +548,7 @@ def main(executable):
                                     capture_output=True, timeout=TIMEOUT)
             if result.returncode != 2 or b"unmodelled " + operation not in result.stderr:
                 raise RuntimeError(f"Unexpected {case} exit {result.returncode}: {result.stderr!r}")
-    print("PASS: UART2, LCD refresh IRQ, RGB565 screendump, eMMC snapshot "
+    print("PASS: UART2, UART3 loopback, FIFO, IRQ and GPS, LCD refresh IRQ, RGB565 screendump, eMMC snapshot "
           "round-trip, PSC0 and PSC2 duplex, playback pacing, DMA cancellation, silence, tones and unsupported MMIO")
 
 

@@ -46,15 +46,20 @@ def make_demo(directory: Path, program: Path | None = None, *, player: Path | No
 
 def board_command(qemu: Path, kernel: Path, disk: Path | None, display: bool,
                   *, desktop: bool = False, usb: Path | None = None,
-                  audio: str = "none", mic_tone: bool = False) -> list[str]:
+                  audio: str = "none", mic_tone: bool = False, gps_sim: bool = False) -> list[str]:
     """Build the QEMU argument list. Guest writes to disk are always discarded."""
     clock = "shift=1"
     if audio == "sdl":
         # SDL consumes in host time. Keep CE in step and request 512 frames at 48 kHz.
         clock += ",align=on"
         audio += ",out.buffer-length=10667"
+    machine = "medianav"
+    if mic_tone:
+        machine += ",mic-tone=on"
+    if gps_sim:
+        machine += ",gps-sim=on"
     command = [
-        str(qemu.resolve()), "-M", "medianav,mic-tone=on" if mic_tone else "medianav",
+        str(qemu.resolve()), "-M", machine,
         "-no-user-config", "-nodefaults",
         "-display", "sdl" if display else "none", "-monitor", "none", "-serial", "none",
         "-nic", "none", "-no-reboot", "-kernel", str(kernel.resolve()),
@@ -116,7 +121,7 @@ def boot(args) -> int:
             sys.stdout.flush()
         command = board_command(qemu, kernel, disk, args.display, desktop=args.desktop,
                                 usb=args.usb, audio="sdl" if args.sound else "none",
-                                mic_tone=args.mic_tone)
+                                mic_tone=args.mic_tone, gps_sim=args.gps_sim)
         started = time.monotonic()
         try:
             status = subprocess.run(
@@ -172,6 +177,8 @@ def main(argv=None) -> int:
     sub.add_argument("--sound", action="store_true", help="play PSC2 audio through SDL (default muted)")
     sub.add_argument("--mic-tone", action="store_true",
                      help="feed synthetic tones to CE capture (default silence, no host microphone)")
+    sub.add_argument("--gps-sim", action="store_true",
+                     help="send a synthetic GPS position to COM4: (default silent, no host location)")
     sub.add_argument("--seconds", type=time_limit, metavar="N",
                      help="stop QEMU after this many seconds (exit status 124)")
     sub.add_argument("--qemu", type=Path, metavar="PATH", default=ROOT / "build/qemu/qemu-system-mipsel",
