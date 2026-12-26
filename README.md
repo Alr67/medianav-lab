@@ -25,7 +25,7 @@ python3 rom/run.py inspect private/NK.bin
 python3 rom/run.py boot private/NK.bin --desktop --display
 ```
 
-Double-click **My Device** to open the file browser. A read-only USB image can appear as **MD**. With the [MIPS build](docs/development.md#build-the-windows-ce-app), you can also run the dashboard from a temporary eMMC.
+Double-click **My Device** to open the file browser. A read-only USB image can appear as **MD**. With the [MIPS build](docs/development.md#build-the-windows-ce-app), you can also run the dashboard from a temporary eMMC. To launch videos from **Médias** and return to the same screen when playback ends, follow the [USB playback guide](docs/development.md#launch-the-player-from-the-dashboard).
 
 The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts at the kernel entry point. The [media tests](docs/development.md#play-video-through-windows-ce) play synthetic clips through SnurkPlayer and measure stereo audio from the guest. The bootloader, factory application storage, vehicle electronics and physical speakers remain outside the verified path. This project has no installer for a car. Keep firmware, disk images and logs private.
 
@@ -37,7 +37,7 @@ The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts 
 | Check keyboard and touch in a browser | [Web adapter](platform/web) | [Playwright smoke test](docs/development.md#check-the-web-build) |
 | Check the MIPS executable without firmware | [Windows CE adapter](platform/wince/main.c) | [PocketHLE comparison](docs/development.md#compare-the-mips-and-web-builds) |
 | Model a peripheral | [Machine and device map](docs/emulation.md#what-the-machine-models) | `make test-rom` with the custom QEMU build |
-| Check playback from a virtual USB stick | [SnurkPlayer tests](docs/development.md#play-video-through-windows-ce) | `make test-player` with an external player and kernel |
+| Check playback and USB removal | [SnurkPlayer tests](docs/development.md#play-video-through-windows-ce) | `make test-media` with the lab toolchains, an external player and a kernel |
 | Explore navigation or phone integration | [Existing projects and next experiments](docs/projects.md) | [Android Auto component tests](docs/development.md#check-android-auto-components) |
 
 The lab's source code is [MIT licensed](LICENSE). The [Noto Sans masks](third_party/font/SOURCE.md) have their [own license](third_party/font/LICENSE). QEMU and all external projects retain their upstream licenses. No firmware is distributed here.

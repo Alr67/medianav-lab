@@ -12,7 +12,7 @@ make test
 
 Look for `OK` in the Python report and a successful Make exit. The temporary eMMC test skips itself if sfdisk or mtools are missing. No car firmware is needed.
 
-[app/lab.c](../app/lab.c) owns the dashboard state, hit testing and rendering. The [web](../platform/web) and [CE](../platform/wince/main.c) adapters present the same RGB565 pixels. The browser also exposes the actions to keyboards and assistive software. The four pages use simulated state. No station, vehicle setting or audio route changes when you touch a control.
+[app/lab.c](../app/lab.c) owns the dashboard state, hit testing and rendering. The [web](../platform/web) and [CE](../platform/wince/main.c) adapters present the same RGB565 pixels. The browser also exposes the actions to keyboards and assistive software. Stations and volume are simulated. The CE adapter can launch an optional video player.
 
 ## Check the web build
 
@@ -59,9 +59,40 @@ Expect `Matched 14 RGB565 frames`. [The test](../tests/compare.mjs) compares the
 
 ## Play video through Windows CE
 
-Use the [custom QEMU build and exact CE kernel](emulation.md), mtools, GStreamer 1.0 command-line tools and the base and good plugin sets. The optional H.264 test also needs the `x264` CLI with Matroska output. The tests generate their own clips and need no Windows CE compiler once the player is available.
+Use the [custom QEMU build and exact CE kernel](emulation.md), mtools, GStreamer 1.0 command-line tools and the base and good plugin sets. H.264 playback tests also need the `x264` CLI with Matroska output. All clips are generated locally.
 
 Build [SnurkPlayer at 9b1c858](https://github.com/m-a-x-s-e-e-l-i-g/SnurkPlayer/tree/9b1c85851755ec382940c892924a4b6e3921da32) following its [build instructions](https://github.com/m-a-x-s-e-e-l-i-g/SnurkPlayer/tree/9b1c85851755ec382940c892924a4b6e3921da32#build-and-test). Keep it as a separate project. Point `PLAYER` at the resulting executable. Two local builds of that revision produced SHA-256 `71f59c2a87812729d4dade1e0bafcbda8f38c3ae9fc818c231fc8c3f76986690`. The toolchain warned about mixed MIPS ABI flags and a writable executable segment in the intermediate ELF. The final PE has separate code and data sections.
+
+### Launch the player from the dashboard
+
+With the [CE compiler and SDK](#build-the-windows-ce-app), `sfdisk` and both video encoders, run the following from the repository root. Start with low PC volume. The AVI clip includes a **600 Hz test tone**. Omit `--sound` for silent playback.
+
+```sh
+make wince build/media.img
+python3 rom/run.py boot private/NK.bin --demo --player private/SnurkPlayer.exe \
+    --usb build/media.img --display --sound
+```
+
+Choose **Médias**, select **AVI** or **MKV**, then tap **Lire la vidéo**. Tap the picture to show playback controls. The player's close button returns to the selected format. The AVI clip ends automatically after 15 seconds of media. The MKV clip is silent. If **Vidéo USB introuvable** appears at startup, wait for the guest to mount the stick and tap **Lire la vidéo** again.
+
+![Media tab in the Windows CE guest with video.avi selected and the two format buttons](media.png)
+
+The temporary eMMC holds both executables. The read-only stick contains only `\MD\video.avi` and `\MD\video.mkv`. These are the two fixed names the dashboard opens. It passes the selected path directly to SnurkPlayer and continues processing its own window messages until the player exits. The volume buttons on other pages control only the simulation.
+
+### Verify playback and removal
+
+The [dashboard test](../tests/media.py) additionally needs the web build tools and Node.js. Both commands run without a display or speakers. The second requires a QEMU build with SDL2.
+
+```sh
+make test-media IMAGE=private/NK.bin PLAYER=private/SnurkPlayer.exe
+make test-media-sdl IMAGE=private/NK.bin PLAYER=private/SnurkPlayer.exe
+```
+
+Each test checks motion after pause through the end of the AVI, closes the MKV manually, then removes USB during playback of each format. It checks four clean process exits, the restored tab, the missing-video message, reinsertion and the unchanged USB digest. A frozen video for more than three seconds fails the test. The first run measures stereo WAV output. The second uses SDL's dummy audio driver to exercise host timing. Frame sampling detects stalls and cannot establish a frame rate or lip sync on real hardware.
+
+### Run the player from Explorer
+
+The standalone tests need no CE compiler or eMMC. Keep the stick attached during these tests. Removing a stick that also held the running executable produced an access violation in this guest. That observation motivated the separate disks in the dashboard test.
 
 ```sh
 make test-player IMAGE=private/NK.bin PLAYER=private/SnurkPlayer.exe
@@ -75,7 +106,7 @@ make test-player-h264 IMAGE=private/NK.bin PLAYER=private/SnurkPlayer.exe
 | `test-player` | 400 × 240 MJPEG/AVI, 8 fps, stereo PCM | Both channels of QEMU's WAV output carry the 600 Hz test signal |
 | `test-player-h264` | 400 × 240 H.264 Baseline/MKV, 8 fps, silent | Exercises a second container and software decoder |
 
-Both clips are 15 seconds long. The tests close the player early. They exercise software decoding, touch and output on the PC. Playback speed, synchronisation under load and performance on a head unit remain unmeasured.
+Both clips are 15 seconds long. The Explorer tests close the player early.
 
 ## Check Android Auto components
 

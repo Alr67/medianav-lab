@@ -67,7 +67,7 @@ int main(void)
     lab_reset();
     assert(control(0).selected == 1 && lab_volume() == 6);
     assert(strcmp(control(6).label, "Quitter") == 0);
-    assert(lab_tap(714, 46) == 1);
+    assert(lab_tap(714, 46) == LAB_QUIT);
     assert(lab_tap(651, 46) == 0);
     assert(strcmp(control(7).label, "Voir la radio") == 0);
     assert(!lab_control(INT_MIN, &unused) && !lab_control(8, &unused));
@@ -113,5 +113,27 @@ int main(void)
     assert(control(0).selected == 1 && draw() != dark);
     lab_reset();
     assert(control(0).selected == 1 && lab_volume() == 6 && draw() == dark);
+    lab_set_player(LAB_USB_READY);
+    tap(2);
+    assert(control(4).selected == 1 && control(5).selected == 0);
+    assert(strcmp(control(7).label, "Lire la vidéo") == 0);
+    assert(lab_tap(120, 300) == LAB_PLAY_AVI);
+    lab_set_player(LAB_USB_MISSING);
+    draw();
+    tap(5);
+    assert(control(5).selected == 1 && lab_volume() == 6);
+    assert(lab_tap(120, 300) == LAB_PLAY_MKV);
+    lab_set_player(LAB_PLAYER_ERROR);
+    draw();
+    tap(0);
+    tap(4);
+    assert(lab_volume() == 5);
+    tap(2);
+    assert(lab_tap(120, 300) == LAB_PLAY_MKV);
+    tap(4);
+    assert(lab_tap(120, 300) == LAB_PLAY_AVI);
+    lab_reset();
+    tap(2);
+    assert(strcmp(control(7).label, "Lire la démo") == 0);
     return 0;
 }

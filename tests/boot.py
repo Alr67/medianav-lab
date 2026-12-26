@@ -21,6 +21,10 @@ def rpc(vm, command, **arguments):
         line = vm.stdout.readline()
         if not line:
             raise RuntimeError(f"QEMU exited while handling {command}")
+        # With icount alignment QEMU also writes its drift warning to stdout.
+        if line.startswith(b"Warning: The guest is now late by "):
+            print(line.decode().strip(), flush=True)
+            continue
         response = json.loads(line)
         if "error" in response:
             raise RuntimeError(response["error"])
@@ -124,13 +128,13 @@ def make_stick(directory):
 
 
 @contextmanager
-def guest(qemu, image, directory, *, desktop, stick=None, audio="none"):
+def guest(qemu, image, directory, *, desktop, stick=None, audio="none", player=None, log=None):
     kernel = directory / "nk.raw"
     kernel.write_bytes(load_kernel(image))
-    disk = None if desktop else make_demo(directory)
+    disk = None if desktop else make_demo(directory, player=player)
     command = board_command(qemu, kernel, disk, False, desktop=desktop, usb=stick, audio=audio)
     with subprocess.Popen(command + ["-qmp", "stdio"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, bufsize=0,
+                          stdout=subprocess.PIPE, stderr=log, bufsize=0,
                           env={**os.environ, "TMPDIR": str(directory)}) as vm:
         try:
             rpc(vm, "qmp_capabilities")

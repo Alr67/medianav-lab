@@ -16,10 +16,14 @@ const taps = [
   [100, 430],             // Home
 ];
 const { instance: { exports: lab } } = await WebAssembly.instantiate(readFileSync("build/web/lab.wasm"));
+function frame() {
+  return new Uint16Array(lab.memory.buffer, lab.web_pixels(), 800 * 480);
+}
+
 function nextFrame(tap) {
   if (tap) assert.equal(lab.lab_tap(...tap), 0);
   else lab.lab_reset();
-  return new Uint16Array(lab.memory.buffer, lab.web_pixels(), 800 * 480);
+  return frame();
 }
 
 const header = Buffer.from("P6\n800 480\n255\n");
@@ -40,6 +44,19 @@ if (process.argv[2] === "--reference") {
   console.log(JSON.stringify([null, ...taps].map(tap => ({
     tap, sha256: screenDigest(nextFrame(tap)),
   }))));
+  process.exit(0);
+}
+if (process.argv[2] === "--media") {
+  lab.lab_reset();
+  lab.lab_set_player(1); // LAB_USB_READY
+  const screens = { home: screenDigest(frame()) };
+  nextFrame([450, 430]);
+  for (const [format, x] of [["avi", 580], ["mkv", 700]]) {
+    screens[format] = screenDigest(nextFrame([x, 300]));
+    lab.lab_set_player(2); // LAB_USB_MISSING
+    screens[format + "-missing"] = screenDigest(frame());
+  }
+  console.log(JSON.stringify(screens));
   process.exit(0);
 }
 

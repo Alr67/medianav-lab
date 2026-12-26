@@ -24,6 +24,11 @@ typedef struct {
 } Message;
 
 typedef struct {
+    Handle process, thread;
+    unsigned process_id, thread_id;
+} ProcessInfo;
+
+typedef struct {
     Handle dc;
     int erase;
     long left, top, right, bottom;
@@ -66,17 +71,53 @@ IMPORT Handle SelectObject(Handle, Handle);
 IMPORT int DeleteObject(Handle);
 IMPORT int DeleteDC(Handle);
 IMPORT int BitBlt(Handle, int, int, int, int, Handle, int, int, unsigned);
+IMPORT unsigned GetFileAttributesW(const wchar_t *);
+IMPORT int CreateProcessW(const wchar_t *, wchar_t *, void *, void *, int,
+                          unsigned, void *, const wchar_t *, void *, ProcessInfo *);
+IMPORT int GetExitCodeProcess(Handle, unsigned *);
+IMPORT int CloseHandle(Handle);
+IMPORT unsigned SetTimer(Handle, unsigned, unsigned, void *);
+IMPORT int KillTimer(Handle, unsigned);
+IMPORT void NKDbgPrintfW(const wchar_t *, ...);
 
 enum {
     WIDTH = 800, HEIGHT = 480,
     BI_BITFIELDS = 3, DIB_RGB_COLORS = 0, SRCCOPY = 0x00cc0020,
     WM_DESTROY = 0x0002, WM_PAINT = 0x000f, WM_CLOSE = 0x0010,
     WM_ERASEBKGND = 0x0014, WM_KEYDOWN = 0x0100, WM_LBUTTONDOWN = 0x0201,
-    VK_ESCAPE = 0x1b
+    WM_TIMER = 0x0113, VK_ESCAPE = 0x1b, PLAYER_TIMER = 1, STILL_ACTIVE = 259
 };
 
-static Handle window, memory_dc;
+static const wchar_t player[] = L"\\Storage Card\\System\\SnurkPlayer.exe";
+static Handle window, memory_dc, child;
 static unsigned short *pixels;
+
+static int is_file(const wchar_t *path)
+{
+    unsigned attributes = GetFileAttributesW(path);
+    return attributes != ~0u && !(attributes & 0x10); /* FILE_ATTRIBUTE_DIRECTORY */
+}
+
+static enum LabPlayer play(Handle hwnd, enum LabAction action)
+{
+    wchar_t clip[] = L"\\MD\\video.avi";
+    wchar_t mkv[] = L"\\MD\\video.mkv";
+    wchar_t *path = action == LAB_PLAY_AVI ? clip : mkv;
+    ProcessInfo info;
+
+    if (!is_file(path))
+        return LAB_USB_MISSING;
+    if (!SetTimer(hwnd, PLAYER_TIMER, 200, NULL))
+        return LAB_PLAYER_ERROR;
+    /* SnurkPlayer consumes a raw media path as its entire command line. */
+    if (!CreateProcessW(player, path, NULL, NULL, 0, 0, NULL, NULL, NULL, &info)) {
+        KillTimer(hwnd, PLAYER_TIMER);
+        return LAB_PLAYER_ERROR;
+    }
+    CloseHandle(info.thread);
+    child = info.process;
+    return LAB_USB_READY;
+}
 
 static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lparam)
 {
@@ -96,15 +137,34 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         int x = (short)(unsigned long)lparam;
         int y = (short)((unsigned long)lparam >> 16);
         if ((unsigned)x < WIDTH && (unsigned)y < HEIGHT) {
-            if (lab_tap(x, y)) {
+            enum LabAction action = lab_tap(x, y);
+            if (action == LAB_QUIT) {
                 DestroyWindow(hwnd);
                 return 0;
             }
+            if (!child && (action == LAB_PLAY_AVI || action == LAB_PLAY_MKV))
+                lab_set_player(play(hwnd, action));
             lab_draw(pixels);
             InvalidateRect(hwnd, NULL, 0);
         }
         return 0;
     }
+    case WM_TIMER:
+        if (wparam == PLAYER_TIMER && child) {
+            unsigned status;
+            if (!GetExitCodeProcess(child, &status))
+                status = ~0u;
+            if (status == STILL_ACTIVE)
+                return 0;
+            KillTimer(hwnd, PLAYER_TIMER);
+            CloseHandle(child);
+            child = NULL;
+            NKDbgPrintfW(L"LAB PLAYER EXIT %u\n", status);
+            lab_set_player(status ? LAB_PLAYER_ERROR : LAB_USB_READY);
+            lab_draw(pixels);
+            InvalidateRect(hwnd, NULL, 0);
+        }
+        return 0;
     case WM_KEYDOWN:
         if (wparam != VK_ESCAPE)
             break;
@@ -113,6 +173,11 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+        if (child) {
+            KillTimer(hwnd, PLAYER_TIMER);
+            CloseHandle(child);
+            child = NULL;
+        }
         window = NULL;
         PostQuitMessage(0);
         return 0;
@@ -148,6 +213,8 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
         goto cleanup;
     pixels = bits;
     lab_reset();
+    if (is_file(player))
+        lab_set_player(LAB_USB_READY);
     lab_draw(pixels);
 
     if (!RegisterClassW(&klass))

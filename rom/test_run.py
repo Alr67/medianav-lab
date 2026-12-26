@@ -87,7 +87,7 @@ class RunTests(unittest.TestCase):
         self.assertIn(f"if=none,id=stick,file={self.root}/stick,,readonly=off.img,format=raw,readonly=on",
                       command)
         self.assertIn(f"if=sd,file={self.image},format=raw,snapshot=on", command)
-        self.assertIn("usb-storage,drive=stick,removable=on,bus=usb-bus.0,port=1", command)
+        self.assertIn("usb-storage,id=lab-usb,drive=stick,removable=on,bus=usb-bus.0,port=1", command)
         self.assertEqual(self.boot("--usb", os.devnull)[0], 2)
 
     def test_desktop_boot_flag(self):
@@ -96,7 +96,8 @@ class RunTests(unittest.TestCase):
         command = vm.call_args.args[0]
         self.assertEqual(command[command.index("-device") + 1], "loader,addr=0xffc94,data=1,data-len=2")
         self.assertEqual(command[command.index("-display") + 1], "sdl")
-        self.assertIn("sdl,out.frequency=48000", command)
+        self.assertIn("sdl,out.buffer-length=10667,out.frequency=48000", command)
+        self.assertIn("shift=1,align=on", command)
         self.assertNotIn("-drive", command)
         self.assertEqual(self.leftovers(), [])
 
@@ -120,6 +121,7 @@ class RunTests(unittest.TestCase):
             for options in (
                 ("--seconds", "0"), ("--seconds", "-1"), ("--seconds", "nan"),
                 ("--seconds", "inf"), ("--demo", "--disk", self.image), ("-drive", "x"),
+                ("--player", self.image), ("--demo", "--player", os.devnull),
             ):
                 with self.subTest(options=options):
                     self.assertEqual(self.boot(*options)[0], 2)
@@ -182,12 +184,18 @@ class RunTests(unittest.TestCase):
             run.make_demo(self.root)
         other = self.root / "other"
         other.mkdir()
-        disk = run.make_demo(other, self.write("check.exe", b"MZ other"))
+        player = self.write("external player.exe", b"MZ player")
+        disk = run.make_demo(other, self.write("check.exe", b"MZ other"), player=player)
         content = subprocess.run(
             ["mtype", "-i", f"{disk}@@1048576", "::/System/UpgradeManager.exe"],
             check=True, capture_output=True,
         ).stdout
         self.assertEqual(content, b"MZ other")
+        content = subprocess.run(
+            ["mtype", "-i", f"{disk}@@1048576", "::/System/SnurkPlayer.exe"],
+            check=True, capture_output=True,
+        ).stdout
+        self.assertEqual(content, b"MZ player")
 
 
 if __name__ == "__main__":

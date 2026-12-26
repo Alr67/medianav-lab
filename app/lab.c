@@ -4,7 +4,7 @@
 
 enum Page { HOME, RADIO, MEDIA, DISPLAY_SETTINGS, PAGE_COUNT };
 enum Action {
-    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, VOLUME_DOWN, VOLUME_UP, QUIT,
+    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT,
     FIRST_PAGE_ACTION
 };
 enum Icon { HOUSE, RECEIVER, PLAYER, SUN, SPEAKER, PAUSE, RIGHT, MARK };
@@ -31,7 +31,8 @@ static const char *const presets[] = {"FM 88,4", "FM 94,7", "FM 103,2"};
 
 static struct {
     enum Page page;
-    int volume, preset, playing, daylight;
+    enum LabPlayer player;
+    int volume, preset, playing, daylight, mkv;
 } state;
 static const Palette *p;
 
@@ -42,6 +43,18 @@ void lab_reset(void)
     state.preset = 0;
     state.playing = 0;
     state.daylight = 0;
+    state.player = LAB_SIMULATED;
+    state.mkv = 0;
+}
+
+void lab_set_player(enum LabPlayer player)
+{
+    state.player = player;
+}
+
+static int usb_page(void)
+{
+    return state.page == MEDIA && state.player != LAB_SIMULATED;
 }
 
 int lab_volume(void)
@@ -54,9 +67,13 @@ int lab_control(int index, LabControl *control)
     if (index >= GO_HOME && index <= GO_DISPLAY) {
         *control = (LabControl){{30 + 188 * index, 397, 176, 54}, pages[index],
                                 (int)state.page == index};
-    } else if (index == VOLUME_DOWN || index == VOLUME_UP) {
-        *control = (LabControl){{index == VOLUME_DOWN ? 536 : 650, 276, 104, 63},
-                                index == VOLUME_DOWN ? "Baisser le volume de démo" : "Augmenter le volume de démo", -1};
+    } else if (index == SIDE_LEFT || index == SIDE_RIGHT) {
+        int right = index == SIDE_RIGHT;
+        LabRect bounds = {right ? 650 : 536, 276, 104, 63};
+        if (usb_page())
+            *control = (LabControl){bounds, right ? "MKV" : "AVI", state.mkv == right};
+        else
+            *control = (LabControl){bounds, right ? "Augmenter le volume de démo" : "Baisser le volume de démo", -1};
     } else if (index == QUIT) {
         *control = (LabControl){{652, 19, 124, 54}, "Quitter", -1};
     } else {
@@ -79,7 +96,8 @@ int lab_control(int index, LabControl *control)
         case MEDIA:
             if (action != 0)
                 return 0;
-            *control = (LabControl){{46, 276, 175, 63}, state.playing ? "Pause démo" : "Lire la démo", -1};
+            *control = (LabControl){{46, 276, 175, 63}, usb_page() ? "Lire la vidéo" :
+                                    state.playing ? "Pause démo" : "Lire la démo", -1};
             break;
         case DISPLAY_SETTINGS:
             if (action >= 2)
@@ -94,7 +112,7 @@ int lab_control(int index, LabControl *control)
     return 1;
 }
 
-int lab_tap(int x, int y)
+enum LabAction lab_tap(int x, int y)
 {
     LabControl control;
     for (int action = 0; lab_control(action, &control); action++) {
@@ -102,12 +120,17 @@ int lab_tap(int x, int y)
         if (x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height)
             continue;
         if (action == QUIT)
-            return 1;
+            return LAB_QUIT;
         if (action <= GO_DISPLAY)
             state.page = (enum Page)action;
-        else if (action == VOLUME_DOWN)
+        else if (usb_page()) {
+            if (action == FIRST_PAGE_ACTION)
+                return state.mkv ? LAB_PLAY_MKV : LAB_PLAY_AVI;
+            state.mkv = action == SIDE_RIGHT;
+            state.player = LAB_USB_READY;
+        } else if (action == SIDE_LEFT)
             state.volume -= state.volume > 0;
-        else if (action == VOLUME_UP)
+        else if (action == SIDE_RIGHT)
             state.volume += state.volume < 10;
         else if (state.page == HOME)
             state.page = RADIO;
@@ -117,9 +140,9 @@ int lab_tap(int x, int y)
             state.playing = !state.playing;
         else if (state.page == DISPLAY_SETTINGS)
             state.daylight = action - FIRST_PAGE_ACTION;
-        return 0;
+        return LAB_NONE;
     }
-    return 0;
+    return LAB_NONE;
 }
 
 static void icon(enum Icon symbol, int x, int y, Color color)
@@ -201,7 +224,7 @@ static void header(void)
     text(90, 67, CAPTION, "PROTOTYPE TACTILE", p->low);
     round_fill((LabRect){464, 26, 169, 40}, 20, p->tint);
     disk(484, 45, 4, p->accent);
-    text(499, 51, CAPTION, "DÉMO SANS SON", p->accent);
+    text(499, 51, CAPTION, state.player ? "DÉMO AVEC USB" : "DÉMO SANS SON", p->accent);
     LabControl quit;
     lab_control(QUIT, &quit);
     round_fill(quit.bounds, 11, p->raised);
@@ -260,9 +283,12 @@ static void primary(void)
     case MEDIA:
         decorative_signal();
         text(46, 128, CAPTION, "MÉDIAS", p->accent);
-        text(46, 192, DISPLAY, "Lecteur", p->ink);
-        text(47, 229, BODY, state.playing ? "Lecture simulée, sans le son."
-                                         : "Aucun son en mode démo.", p->low);
+        text(46, 192, DISPLAY, usb_page() ? "Vidéo USB" : "Lecteur", p->ink);
+        text(47, 229, BODY, state.player == LAB_USB_MISSING ? "Vidéo USB introuvable." :
+                            state.player == LAB_PLAYER_ERROR ? "Échec de la lecture." :
+                            usb_page() ? "Volume à régler sur le PC." :
+                            state.playing ? "Lecture simulée, sans le son." :
+                                            "Aucun son en mode démo.", p->low);
         break;
     case DISPLAY_SETTINGS:
         text(46, 128, CAPTION, "AFFICHAGE", p->accent);
@@ -278,11 +304,23 @@ static void primary(void)
         action_button(control, state.page == HOME ? RIGHT : state.playing ? PAUSE : PLAYER);
 }
 
-static void volume(void)
+static void side_panel(void)
 {
     LabControl control;
     char number[] = {'0' + state.volume / 10, '0' + state.volume % 10, '\0'};
     panel((LabRect){514, 94, 262, 274});
+    if (usb_page()) {
+        text(536, 128, CAPTION, "FICHIER SUR LA CLÉ", p->accent);
+        text(536, 172, TITLE, state.mkv ? "video.mkv" : "video.avi", p->ink);
+        text(536, 246, BODY, "Choisissez le format", p->low);
+        for (int i = SIDE_LEFT; i <= SIDE_RIGHT; i++) {
+            lab_control(i, &control);
+            LabRect r = control.bounds;
+            round_fill(r, 11, control.selected ? p->accent : p->raised);
+            text(r.x + 36, r.y + 38, BUTTON, control.label, control.selected ? p->on_accent : p->ink);
+        }
+        return;
+    }
     text(536, 128, CAPTION, "AUDIO SIMULÉ", p->accent);
     text(536, 162, TITLE, "Volume", p->ink);
     text(536, 215, DISPLAY, number, p->ink);
@@ -293,15 +331,15 @@ static void volume(void)
         round_fill((LabRect){536 + 22 * i, 243, 20, 6}, 3,
                    i < state.volume ? p->accent : p->edge);
     }
-    for (int i = VOLUME_DOWN; i <= VOLUME_UP; i++) {
+    for (int i = SIDE_LEFT; i <= SIDE_RIGHT; i++) {
         lab_control(i, &control);
         LabRect r = control.bounds;
         int cx = r.x + r.width / 2, cy = r.y + r.height / 2;
-        Color ink = i == VOLUME_DOWN ? (state.volume ? p->ink : p->low)
+        Color ink = i == SIDE_LEFT ? (state.volume ? p->ink : p->low)
                                     : (state.volume < 10 ? p->ink : p->low);
         round_fill(r, 11, p->raised);
         line(cx - 8, cy, cx + 8, cy, 3, ink);
-        if (i == VOLUME_UP)
+        if (i == SIDE_RIGHT)
             line(cx, cy - 8, cx, cy + 8, 3, ink);
     }
 }
@@ -327,6 +365,6 @@ void lab_draw(unsigned short *pixels)
     fill((LabRect){0, 0, LAB_WIDTH, LAB_HEIGHT}, p->base);
     header();
     primary();
-    volume();
+    side_panel();
     navigation();
 }

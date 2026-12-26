@@ -11,11 +11,11 @@ QEMU ?= build/qemu/qemu-system-mipsel
 APP := app/lab.c app/raster.c
 HEADERS := app/lab.h app/raster.h third_party/font/glyphs.inc
 CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp
-EXPORTS := lab_reset lab_tap lab_volume web_pixels web_control
+EXPORTS := lab_reset lab_set_player lab_tap lab_volume web_pixels web_control
 
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-desktop test-boot test-usb \
-        test-storage test-audio test-player test-player-h264
+        test-storage test-audio test-player test-player-h264 test-media test-media-sdl
 test: build/ui-test
 	./build/ui-test
 	$(PYTHON) -B -m unittest discover -s rom -v
@@ -32,7 +32,7 @@ build/web/index.html: platform/web/bundle.py platform/web/index.html platform/we
                     platform/web/lab.css build/web/lab.wasm LICENSE third_party/font/LICENSE
 	$(PYTHON) $<
 
-build/web/lab.wasm: $(APP) $(HEADERS) platform/web/wasm.c | build/web
+build/web/lab.wasm: $(APP) $(HEADERS) platform/web/wasm.c Makefile | build/web
 	$(CLANG) --target=wasm32 $(CFLAGS_LAB) -ffreestanding -fno-builtin -nostdlib \
 	    -Wl,--no-entry -Wl,--export-memory $(foreach sym,$(EXPORTS),-Wl,--export=$(sym)) \
 	    $(APP) platform/web/wasm.c -o $@
@@ -91,6 +91,17 @@ build/bars.yuv: Makefile | build
 build/bars.mkv: build/bars.yuv
 	x264 --log-level warning --input-res 400x240 --fps 8 --keyint 8 \
 	    --profile baseline --preset ultrafast -o $@ $<
+
+build/media.img: build/bars.avi build/bars.mkv
+	mformat -i $@ -C -T 131072 -F ::
+	mcopy -i $@ build/bars.avi ::/video.avi
+	mcopy -i $@ build/bars.mkv ::/video.mkv
+
+test-media test-media-sdl: build/media.img wince web
+	@test -n "$(IMAGE)" && test -n "$(PLAYER)" || \
+	    { echo "Set IMAGE and PLAYER as described in docs/development.md" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/media.py "$(QEMU)" "$(IMAGE)" "$(PLAYER)" "$<" \
+	    $(if $(filter test-media-sdl,$@),--sdl)
 
 test-player: build/bars.avi
 test-player-h264: build/bars.mkv

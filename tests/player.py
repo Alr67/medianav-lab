@@ -43,36 +43,42 @@ def wait_frame(vm, directory, label, matches):
     raise TimeoutError(f"Missing {label}")
 
 
-def exercise_player(vm, directory):
-    # Flip the test pattern so the noise stays above the playback controls.
-    def noise(frame):
-        start = len(HEADER) + 3 * (60 * 800 + 650)
-        return frame[start:start + 300]
+def noise(frame):
+    # The test pattern is flipped so the noise stays above the playback controls.
+    start = len(HEADER) + 3 * (60 * 800 + 650)
+    return frame[start:start + 300]
 
+
+def expect_motion(vm, directory):
     first = wait_frame(vm, directory, "SMPTE bars", lambda frame: len(set(noise(frame))) > 8)
     wait_frame(vm, directory, "second video frame",
                lambda frame: len(set(noise(frame))) > 8 and noise(frame) != noise(first))
 
-    def tap(x, y):
-        button(vm, (x, y))
-        time.sleep(0.10)
-        release(vm)
 
+def tap(vm, x, y):
+    button(vm, (x, y))
+    time.sleep(0.10)
+    release(vm)
+
+
+def exercise_player(vm, directory, *, close=True):
     def icon(frame):
         return pixel(frame, 386, 435), pixel(frame, 400, 435)
 
-    tap(400, 180)
+    expect_motion(vm, directory)
+    tap(vm, 400, 180)
     wait_frame(vm, directory, "playback controls", lambda frame: icon(frame) == (INK, SUN))
-    tap(400, 435)
+    tap(vm, 400, 435)
     paused = wait_frame(vm, directory, "paused", lambda frame: icon(frame) == (SUN, INK))
     for _ in range(4):  # four 125 ms frame intervals
         time.sleep(0.125)
         if capture(vm, directory) != paused:
             raise RuntimeError("The paused screen changed")
-    tap(400, 435)
-    wait_frame(vm, directory, "resumed video",
-               lambda frame: icon(frame) == (INK, SUN) and noise(frame) != noise(paused))
-    tap(729, 438)
+    tap(vm, 400, 435)
+    wait_frame(vm, directory, "playing icon", lambda frame: icon(frame) == (INK, SUN))
+    wait_frame(vm, directory, "resumed video", lambda frame: noise(frame) != noise(paused))
+    if close:
+        tap(vm, 729, 438)
 
 
 def check_audio(path):

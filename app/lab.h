@@ -3,6 +3,8 @@
 #define LAB_H
 
 enum { LAB_WIDTH = 800, LAB_HEIGHT = 480 };
+enum LabPlayer { LAB_SIMULATED, LAB_USB_READY, LAB_USB_MISSING, LAB_PLAYER_ERROR };
+enum LabAction { LAB_NONE, LAB_QUIT, LAB_PLAY_AVI, LAB_PLAY_MKV };
 
 typedef struct {
     int x, y, width, height;
@@ -15,7 +17,8 @@ typedef struct {
 } LabControl;
 
 void lab_reset(void);
-int lab_tap(int x, int y); /* Nonzero asks the host to close the demo. */
+void lab_set_player(enum LabPlayer player);
+enum LabAction lab_tap(int x, int y);
 void lab_draw(unsigned short *pixels);
 int lab_volume(void);
 int lab_control(int index, LabControl *control);

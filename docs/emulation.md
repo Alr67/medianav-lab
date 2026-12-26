@@ -62,6 +62,7 @@ The synthetic board test needs no firmware. It prints `PASS` after verifying UAR
 | `--desktop --usb private/stick.img --display` | A raw USB image appears as **MD** under **My Device** after enumeration. The USB device is read-only. |
 | `--desktop --usb private/stick.img --display --sound` | Enable the primary stereo output through SDL. Start at low host volume. The default is muted. |
 | `--demo --display` | The original ULC launcher starts the lab dashboard from a synthetic eMMC. Build [the Windows CE app](development.md#build-the-windows-ce-app) first. |
+| `--demo --player private/SnurkPlayer.exe --usb build/media.img --display` | The dashboard launches a separate player from the eMMC. [Build the app and video stick](development.md#launch-the-player-from-the-dashboard) first. |
 | `--disk private/emmc.img --display` | The guest sees a disposable overlay over an existing **raw whole-disk file**. Only a synthetic 4 GiB layout has been tested. |
 | `--seconds 10` | A bounded, headless run of the normal launch path with no disk. Expect diagnostic output. The display can stay blank without application storage. |
 
@@ -70,6 +71,8 @@ Close the SDL window or press Ctrl+C in the terminal. With `--seconds`, expirati
 `--desktop` sets the observed ULC2 `bRunExplorer` field in **guest RAM** using QEMU's [generic loader](https://www.qemu.org/docs/master/system/generic-loader.html). The 16-bit field sits at physical address `0x000ffc00 + 0x94`. This asks the guest to launch its own Explorer. The on-disk kernel is unchanged.
 
 `--demo` requires `sfdisk` and mtools (`mformat`, `mmd`, `mcopy`). It creates a sparse, 4 GiB temporary disk with a 256 MiB FAT32 partition and places the lab executable at `\Storage Card\System\UpgradeManager.exe`. This name is for the simulated disk only. **Never copy it over files on a head unit.** Use either `--demo` or `--disk`. Both can be combined with a USB image.
+
+`--player` requires `--demo` and copies a trusted local executable to `\Storage Card\System\SnurkPlayer.exe`. The dashboard enables its video controls when that file is present. The two programs remain accessible if the virtual stick goes away.
 
 The runner accepts regular image files, disables guest networking and the monitor, and uses [snapshot mode](https://www.qemu.org/docs/master/system/images.html) for the eMMC. Its short-lived kernel and disk files live in a private directory under `build/`. A forced kill can leave files or a child process behind. Confirm that QEMU has exited before removing any leftovers. Running QEMU directly with different drive or monitor options changes these guarantees.
 
@@ -93,6 +96,7 @@ make test-audio IMAGE=private/NK.bin
 | `test-storage` | Windows CE toolchain, sfdisk, mtools | A CE program creates, writes, flushes, closes, reopens and verifies a 4 KiB file. The base disk's full SHA-256 is unchanged after exit. |
 | `test-audio` | Windows CE toolchain, sfdisk, mtools | CE queues stereo PCM on device zero. QEMU captures 24,000 frames at 48 kHz. The test checks the sign of every sample against the 1 kHz left and 500 Hz right signals. |
 | [`test-player` and `test-player-h264`](development.md#play-video-through-windows-ce) | External player, GStreamer, mtools and optionally x264 | Video starts over USB, pauses, resumes and closes. The AVI test measures both audio channels. |
+| [`test-media` and `test-media-sdl`](development.md#verify-playback-and-removal) | `test-boot` tools, external player, GStreamer and x264. SDL2 for the second test. | The CE dashboard launches both videos, handles removal and reinsertion, and returns to the same screen. |
 
 ## What the machine models
 
@@ -110,5 +114,7 @@ The [board](../rom/medianav.c) hands control directly to the kernel. The firmwar
 | Other peripherals | Partial configuration registers for the serial controllers, clocks and media devices | No tuner, Bluetooth calls, live CAN or steering wheel inputs |
 
 The audio model uses the PSC2 configuration observed during CE startup and the TX descriptor emitted by a waveOut call. The [Linux Alchemy controller definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_psc.h) and [descriptor definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_dbdma.h) help identify the registers. Once a channel stops, the backend can finish the last local PCM copy without writing to guest memory. The WAV tests check the digital output. Speaker wiring, mixer routing and the physical volume scale remain unknown.
+
+The `--sound` path uses [QEMU clock alignment](https://www.qemu.org/docs/master/system/invocation.html) and requests 512 [SDL sample frames](https://wiki.libsdl.org/SDL2/SDL_OpenAudioDevice) at 48 kHz. With the default buffer on this host the audio clock fell behind and the AVI picture could freeze after pause. QEMU may report that the guest is running late, especially on a busy host. WAV capture and muted runs use the original virtual clock.
 
 Virtual instruction time is independent of physical performance. Passing a regression test here cannot establish camera priority, recovery after power loss, driving safety or timing on a particular head unit.

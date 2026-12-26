@@ -27,12 +27,15 @@ def regular_file(path: Path) -> Path:
     return path
 
 
-def make_demo(directory: Path, program: Path | None = None) -> Path:
+def make_demo(directory: Path, program: Path | None = None, *, player: Path | None = None) -> Path:
     """Create a new MBR/FAT32 eMMC image holding program as UpgradeManager.exe.
 
-    The program defaults to build/medianav.exe.
+    The program defaults to build/medianav.exe. Keep optional player code on
+    the eMMC so Windows CE can still page it in after USB removal.
     """
     program = regular_file(program or ROOT / "build/medianav.exe")
+    if player is not None:
+        player = regular_file(player)
     tools = {name: shutil.which(name) for name in ("sfdisk", "mformat", "mmd", "mcopy")}
     missing = [name for name, found in tools.items() if not found]
     if missing:
@@ -53,6 +56,8 @@ def make_demo(directory: Path, program: Path | None = None) -> Path:
     tool("mformat", "-i", partition, "-F", "-H", "2048", "-T", "524288", "-v", "LAB", "::")
     tool("mmd", "-i", partition, "::/System")
     tool("mcopy", "-i", partition, str(program), "::/System/UpgradeManager.exe")
+    if player is not None:
+        tool("mcopy", "-i", partition, str(player), "::/System/SnurkPlayer.exe")
     return disk
 
 
@@ -60,11 +65,16 @@ def board_command(qemu: Path, kernel: Path, disk: Path | None, display: bool,
                   *, desktop: bool = False, usb: Path | None = None,
                   audio: str = "none") -> list[str]:
     """Build the QEMU argument list. Guest writes to disk are always discarded."""
+    clock = "shift=1"
+    if audio == "sdl":
+        # SDL consumes in host time. Keep CE in step and request 512 frames at 48 kHz.
+        clock += ",align=on"
+        audio += ",out.buffer-length=10667"
     command = [
         str(qemu.resolve()), "-M", "medianav", "-no-user-config", "-nodefaults",
         "-display", "sdl" if display else "none", "-monitor", "none", "-serial", "none",
         "-nic", "none", "-no-reboot", "-kernel", str(kernel.resolve()),
-        "-icount", "shift=1", "-audio", f"{audio},out.frequency=48000",
+        "-icount", clock, "-audio", f"{audio},out.frequency=48000",
     ]
     if desktop:
         # LGE ULC2 boot arguments in guest RAM, bRunExplorer at 0xffc00 + 0x94.
@@ -76,7 +86,7 @@ def board_command(qemu: Path, kernel: Path, disk: Path | None, display: bool,
         escaped = str(regular_file(usb)).replace(",", ",,")
         command += [
             "-drive", f"if=none,id=stick,file={escaped},format=raw,readonly=on",
-            "-device", "usb-storage,drive=stick,removable=on,bus=usb-bus.0,port=1",
+            "-device", "usb-storage,id=lab-usb,drive=stick,removable=on,bus=usb-bus.0,port=1",
         ]
     return command
 
@@ -105,6 +115,8 @@ def load_kernel(path: Path) -> bytes:
 
 
 def boot(args) -> int:
+    if args.player and not args.demo:
+        raise ValueError("--player requires --demo")
     data = load_kernel(args.image)
     qemu = regular_file(args.qemu)
     build = ROOT / "build"
@@ -112,7 +124,7 @@ def boot(args) -> int:
     with tempfile.TemporaryDirectory(prefix="run-", dir=build) as scratch:
         kernel = Path(scratch) / "nk.raw"
         kernel.write_bytes(data)
-        disk = make_demo(Path(scratch)) if args.demo else args.disk
+        disk = make_demo(Path(scratch), player=args.player) if args.demo else args.disk
         command = board_command(qemu, kernel, disk, args.display, desktop=args.desktop,
                                 usb=args.usb, audio="sdl" if args.sound else "none")
         started = time.monotonic()
@@ -158,6 +170,8 @@ def main(argv=None) -> int:
                          help="use a temporary eMMC that holds build/medianav.exe")
     storage.add_argument("--disk", type=Path, metavar="PATH",
                          help="raw eMMC image file, guest writes are discarded")
+    sub.add_argument("--player", type=Path, metavar="EXE",
+                     help="include SnurkPlayer in the temporary --demo eMMC for USB playback")
     sub.add_argument("--usb", type=Path, metavar="PATH",
                      help="attach a read-only raw USB mass storage image")
     sub.add_argument("--desktop", action="store_true",

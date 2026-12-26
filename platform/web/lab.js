@@ -44,7 +44,7 @@ function start({ exports: lab }) {
         button = document.createElement("button");
         button.type = "button";
         button.addEventListener("click", (event) => {
-          if (lab.lab_tap(Number(button.dataset.x), Number(button.dataset.y))) {
+          if (lab.lab_tap(Number(button.dataset.x), Number(button.dataset.y)) === 1) {
             dashboard.hidden = true;
             restart.hidden = false;
             restart.focus();
