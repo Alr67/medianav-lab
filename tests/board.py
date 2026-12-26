@@ -393,7 +393,7 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False):
     return struct.pack(f"<{len(code)}I", *code)
 
 
-def capture(command, directory):
+def run_guest(command, directory, marker, *, screen=False, on_uart=None):
     # QEMU puts the snapshot overlay in TMPDIR.
     with subprocess.Popen(command + ["-monitor", "stdio"], cwd=directory,
                           env={**os.environ, "TMPDIR": str(directory)},
@@ -402,17 +402,25 @@ def capture(command, directory):
         output = bytearray()
         try:
             deadline = time.monotonic() + TIMEOUT
-            while MARKER not in output:
+            while marker not in output:
                 ready, _, _ = select.select([vm.stdout], [], [],
                                             max(0, deadline - time.monotonic()))
                 data = os.read(vm.stdout.fileno(), 4096) if ready else b""
-                if not data or time.monotonic() >= deadline:
-                    raise RuntimeError(f"Guest did not reach the UART2 marker: {output!r}")
                 output.extend(data)
-            monitor_output, _ = vm.communicate(b"screendump screen.ppm\nquit\n",
-                                               timeout=TIMEOUT)
-            if vm.returncode or not (directory / "screen.ppm").exists():
-                raise RuntimeError(f"QEMU screendump failed ({vm.returncode}): {monitor_output!r}")
+                failed = b"\nFAIL " in output and output.endswith(b"\n")
+                if not data or failed or time.monotonic() >= deadline:
+                    raise RuntimeError(f"Guest did not reach the UART2 marker: {output!r}")
+                if on_uart and on_uart[0] in output:
+                    vm.stdin.write(on_uart[1])
+                    vm.stdin.flush()
+                    on_uart = None
+            if on_uart:
+                raise RuntimeError(f"Guest did not request the monitor action: {on_uart[0]!r}")
+            commands = b"screendump screen.ppm\nquit\n" if screen else b"quit\n"
+            tail, _ = vm.communicate(commands, timeout=TIMEOUT)
+            if vm.returncode or (screen and not (directory / "screen.ppm").exists()):
+                raise RuntimeError(f"QEMU monitor failed ({vm.returncode}): {tail!r}")
+            return bytes(output) + tail
         finally:
             if vm.poll() is None:
                 vm.kill()
@@ -460,12 +468,13 @@ def main(executable):
         for mic_tone in (False, True):
             kernel.write_bytes(guest(mic_tone=mic_tone))
             machine = ["-M", "mic-tone=on"] if mic_tone else []
-            capture(command + machine + ["-chardev", "file,id=psc0-tx,path=psc0.raw",
-                                         "-drive", drive + ",snapshot=on", "-audio",
-                                         "wav,path=sound.wav,out.frequency=48000"], directory)
+            run_guest(command + machine + ["-chardev", "file,id=psc0-tx,path=psc0.raw",
+                                           "-drive", drive + ",snapshot=on", "-audio",
+                                           "wav,path=sound.wav,out.frequency=48000"],
+                      directory, MARKER, screen=True)
             check_capture(directory)
         kernel.write_bytes(guest(buffered=True))
-        capture(command + ["-audio", "none,out.frequency=8000"], directory)
+        run_guest(command + ["-audio", "none,out.frequency=8000"], directory, MARKER, screen=True)
         with disk.open("rb") as image:
             image.seek(SECTOR * 512)
             if image.read(512) != ORIGINAL:

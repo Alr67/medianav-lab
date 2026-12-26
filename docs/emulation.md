@@ -156,7 +156,7 @@ The [board](../rom/medianav.c) hands control directly to the kernel. The firmwar
 | [Touch](../rom/touch.c) | PSC3 at `0x10a03000`, 12-bit samples consistent with a [MAX11803](https://www.analog.com/en/products/max11803.html), interrupt 67 | Empirical single-pointer calibration for this image. GPIO 35 is held high. |
 | [Storage](../rom/storage.c) | SD0 at `0x10600000`, [DMA](../rom/dma.c) channels at `0x14002000`, controller at `0x14003000` | Observed descriptor formats and order, 512-byte blocks, transfers up to 16 KiB per descriptor |
 | [Audio](../rom/dma.c) | PSC2 at `0x10a0201c` and PSC0 at `0x10a0001c` each transfer two S16LE slots per frame over DMA, interrupt 75. | Up to 4 KiB per descriptor. Synthetic input only. No analogue codec or vehicle amplifier. |
-| USB | EHCI at `0x14020000`, OHCI at `0x14020400` and `0x14020800`, configuration at `0x14021000` | A QEMU USB mass-storage device has been exercised. Device mode reports no cable. No phone or host USB passthrough. |
+| USB | EHCI at `0x14020000`, OHCI at `0x14020400` and `0x14020800`, configuration at `0x14021000` | CE reads USB storage. The [MIPS test](development.md#exercise-usb-on-mips-without-a-rom) adds an optional synthetic AOA peer. Device mode reports no cable. No phone or host USB passthrough. |
 | Other peripherals | Partial configuration registers for the serial controllers, clocks and media devices | No tuner, Bluetooth calls, live CAN or steering wheel inputs |
 
 ### Audio clocks and capture

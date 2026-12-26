@@ -120,6 +120,27 @@ make test-aa
 
 An existing checkout can be passed as `AA=/path/to/checkout`. The checks cover connection timing and day/night selection, the simulated USB host, the H.264 filler helper and microphone downsampling. They need no phone, certificates, firmware or installer. See the [integration notes](projects.md) for what remains unverified.
 
+### Exercise USB on MIPS without a ROM
+
+Use the same upstream checkout, [the lab QEMU build](emulation.md#build-the-emulator), Clang with a MIPS target, `ld.lld` and `llvm-objcopy`. If you built QEMU before the USB fixture was added, rerun `rom/build-qemu.sh` with the original archive. No kernel, CE compiler, physical USB device or phone is needed.
+
+```sh
+make test-ehci
+```
+
+Look for `PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout, unplug and idle handback`. The [MIPS guest](../tests/ehci/guest.c) starts the controller with idle schedules and calls the upstream [EHCI host](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/ehci/ehci.c) unchanged. Each run checks the original command, interrupt mask, asynchronous list and controller state after release.
+
+| Port at startup | Expected result |
+| --- | --- |
+| Empty | The connection attempt times out with `EHCI_NODEV`. |
+| Read-only USB disk | The host recognizes storage and returns `EHCI_NOAOA`. |
+| Test device already in accessory mode | The host configures the two bulk endpoints and exchanges data. |
+| Test device in its initial mode | The host requests the protocol version, sends six strings and requests a switch. The device disconnects and returns as `18d1:2d00`. |
+
+The [optional QEMU device](../rom/usb-lab-aoa.c) implements only the part of [Android Open Accessory 1.0](https://source.android.com/docs/core/interaction/accessories/aoa) used in this test. It accepts six UTF-8 strings in index order and echoes up to 16 KiB locally. It logs request numbers, indices and transfer lengths. It has no connection to host USB or Android.
+
+Both accessory runs recover from an empty read timeout and compare 13, 512, 513, 1,024 and 16,384 bytes, plus zero-length packets. The [host test](../tests/ehci.py) checks the sequence independently and unplugs the device during a final pending read. The guest must report `EHCI_GONE` before releasing the controller. This covers the portable transport layer. Android Auto projection, CE driver loading and timing on a physical unit are outside this test.
+
 ### Test simultaneous speech and microphone audio in CE
 
 With the same checkout, the [Windows CE compiler](#build-the-windows-ce-app), [custom QEMU build and kernel](emulation.md), `sfdisk` and mtools, run the following from the lab root.

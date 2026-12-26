@@ -14,7 +14,7 @@ CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp
 EXPORTS := lab_reset lab_set_player lab_tap lab_volume web_pixels web_control
 
 .DELETE_ON_ERROR:
-.PHONY: test web serve wince test-web test-wince test-aa test-rom test-desktop test-boot test-usb \
+.PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-desktop test-boot test-usb \
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl
 test: build/ui-test
 	./build/ui-test
@@ -72,6 +72,17 @@ test-wince: wince web
 
 test-rom: | build
 	PYTHONPATH=rom $(PYTHON) -B tests/board.py "$(QEMU)"
+
+EHCI_FLAGS := --target=mipsel-none-elf -march=mips32 -mabi=32 -mno-abicalls -G0 -fno-pic \
+              -ffreestanding -fno-stack-protector -O2 -Wall -Wextra -Werror -Itests/ehci -I$(AA)/platform/ehci
+
+test-ehci: | build
+	$(CLANG) $(EHCI_FLAGS) -c tests/ehci/start.S -o build/start.o
+	$(CLANG) $(EHCI_FLAGS) -c tests/ehci/guest.c -o build/guest.o
+	$(CLANG) $(EHCI_FLAGS) -c $(AA)/platform/ehci/ehci.c -o build/ehci.o
+	ld.lld -m elf32ltsmip -T tests/ehci/guest.ld -o build/ehci.elf build/start.o build/guest.o build/ehci.o
+	llvm-objcopy -O binary build/ehci.elf build/ehci.bin
+	PYTHONPATH=rom $(PYTHON) -B tests/ehci.py "$(QEMU)" build/ehci.bin
 
 test-desktop: | build
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
