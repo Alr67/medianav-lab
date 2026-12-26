@@ -1,0 +1,332 @@
+/* SPDX-License-Identifier: MIT */
+#include "lab.h"
+#include "raster.h"
+
+enum Page { HOME, RADIO, MEDIA, DISPLAY_SETTINGS, PAGE_COUNT };
+enum Action {
+    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, VOLUME_DOWN, VOLUME_UP, QUIT,
+    FIRST_PAGE_ACTION
+};
+enum Icon { HOUSE, RECEIVER, PLAYER, SUN, SPEAKER, PAUSE, RIGHT, MARK };
+
+typedef struct {
+    Color base, surface, raised, edge, ink, low, accent, tint, on_accent;
+} Palette;
+
+static const Palette night = {
+    RGB(12, 21, 28), RGB(22, 38, 49), RGB(32, 52, 65), RGB(50, 72, 83),
+    RGB(245, 249, 250), RGB(172, 194, 203), RGB(111, 240, 204), RGB(37, 70, 72),
+    RGB(10, 39, 37),
+};
+static const Palette day = {
+    RGB(230, 238, 241), RGB(251, 253, 253), RGB(231, 240, 243), RGB(198, 215, 221),
+    RGB(21, 42, 52), RGB(63, 88, 100), RGB(12, 100, 84), RGB(218, 237, 232),
+    RGB(255, 255, 255),
+};
+
+static const char *const pages[] = {"Accueil", "Radio", "Médias", "Affichage"};
+static const enum Icon nav_icons[] = {HOUSE, RECEIVER, PLAYER, SUN};
+static const char *const frequencies[] = {"88,4", "94,7", "103,2"};
+static const char *const presets[] = {"FM 88,4", "FM 94,7", "FM 103,2"};
+
+static struct {
+    enum Page page;
+    int volume, preset, playing, daylight;
+} state;
+static const Palette *p;
+
+void lab_reset(void)
+{
+    state.page = HOME;
+    state.volume = 6;
+    state.preset = 0;
+    state.playing = 0;
+    state.daylight = 0;
+}
+
+int lab_volume(void)
+{
+    return state.volume;
+}
+
+int lab_control(int index, LabControl *control)
+{
+    if (index >= GO_HOME && index <= GO_DISPLAY) {
+        *control = (LabControl){{30 + 188 * index, 397, 176, 54}, pages[index],
+                                (int)state.page == index};
+    } else if (index == VOLUME_DOWN || index == VOLUME_UP) {
+        *control = (LabControl){{index == VOLUME_DOWN ? 536 : 650, 276, 104, 63},
+                                index == VOLUME_DOWN ? "Baisser le volume de démo" : "Augmenter le volume de démo", -1};
+    } else if (index == QUIT) {
+        *control = (LabControl){{652, 19, 124, 54}, "Quitter", -1};
+    } else {
+        int action;
+        if (index < FIRST_PAGE_ACTION)
+            return 0;
+        action = index - FIRST_PAGE_ACTION;
+        switch (state.page) {
+        case HOME:
+            if (action != 0)
+                return 0;
+            *control = (LabControl){{46, 276, 175, 63}, "Voir la radio", -1};
+            break;
+        case RADIO:
+            if (action >= 3)
+                return 0;
+            *control = (LabControl){{46 + action * 145, 276, 135, 63}, presets[action],
+                                    action == state.preset};
+            break;
+        case MEDIA:
+            if (action != 0)
+                return 0;
+            *control = (LabControl){{46, 276, 175, 63}, state.playing ? "Pause démo" : "Lire la démo", -1};
+            break;
+        case DISPLAY_SETTINGS:
+            if (action >= 2)
+                return 0;
+            *control = (LabControl){{46 + action * 139, 276, 129, 63}, action ? "Jour" : "Nuit",
+                                    action == state.daylight};
+            break;
+        default:
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int lab_tap(int x, int y)
+{
+    LabControl control;
+    for (int action = 0; lab_control(action, &control); action++) {
+        const LabRect r = control.bounds;
+        if (x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height)
+            continue;
+        if (action == QUIT)
+            return 1;
+        if (action <= GO_DISPLAY)
+            state.page = (enum Page)action;
+        else if (action == VOLUME_DOWN)
+            state.volume -= state.volume > 0;
+        else if (action == VOLUME_UP)
+            state.volume += state.volume < 10;
+        else if (state.page == HOME)
+            state.page = RADIO;
+        else if (state.page == RADIO)
+            state.preset = action - FIRST_PAGE_ACTION;
+        else if (state.page == MEDIA)
+            state.playing = !state.playing;
+        else if (state.page == DISPLAY_SETTINGS)
+            state.daylight = action - FIRST_PAGE_ACTION;
+        return 0;
+    }
+    return 0;
+}
+
+static void icon(enum Icon symbol, int x, int y, Color color)
+{
+    switch (symbol) {
+    case HOUSE:
+        line(x - 10, y, x, y - 9, 2, color);
+        line(x, y - 9, x + 10, y, 2, color);
+        line(x - 7, y, x - 7, y + 8, 2, color);
+        line(x + 7, y, x + 7, y + 8, 2, color);
+        line(x - 7, y + 8, x + 7, y + 8, 2, color);
+        break;
+    case RECEIVER:
+        line(x - 8, y - 4, x + 6, y - 10, 2, color);
+        line(x - 10, y - 3, x + 10, y - 3, 2, color);
+        line(x - 10, y + 8, x + 10, y + 8, 2, color);
+        line(x - 10, y - 3, x - 10, y + 8, 2, color);
+        line(x + 10, y - 3, x + 10, y + 8, 2, color);
+        line(x + 1, y + 2, x + 6, y + 2, 2, color);
+        disk(x - 5, y + 2, 2, color);
+        break;
+    case PLAYER:
+        ring(x, y, 11, 2, color);
+        line(x - 3, y - 4, x - 3, y + 4, 2, color);
+        line(x - 3, y - 4, x + 4, y, 2, color);
+        line(x - 3, y + 4, x + 4, y, 2, color);
+        break;
+    case SUN:
+        ring(x, y, 6, 2, color);
+        line(x, y - 11, x, y - 9, 2, color);
+        line(x, y + 9, x, y + 11, 2, color);
+        line(x - 11, y, x - 9, y, 2, color);
+        line(x + 9, y, x + 11, y, 2, color);
+        line(x - 8, y - 8, x - 7, y - 7, 2, color);
+        line(x + 8, y + 8, x + 7, y + 7, 2, color);
+        line(x - 8, y + 8, x - 7, y + 7, 2, color);
+        line(x + 8, y - 8, x + 7, y - 7, 2, color);
+        break;
+    case SPEAKER:
+        line(x - 10, y - 4, x - 6, y - 4, 2, color);
+        line(x - 10, y + 4, x - 6, y + 4, 2, color);
+        line(x - 10, y - 4, x - 10, y + 4, 2, color);
+        line(x - 6, y - 4, x, y - 9, 2, color);
+        line(x - 6, y + 4, x, y + 9, 2, color);
+        line(x, y - 9, x, y + 9, 2, color);
+        line(x + 5, y - 5, x + 9, y - 2, 2, color);
+        line(x + 9, y - 2, x + 9, y + 2, 2, color);
+        line(x + 9, y + 2, x + 5, y + 5, 2, color);
+        break;
+    case PAUSE:
+        ring(x, y, 11, 2, color);
+        line(x - 3, y - 4, x - 3, y + 4, 2, color);
+        line(x + 3, y - 4, x + 3, y + 4, 2, color);
+        break;
+    case RIGHT:
+        line(x - 8, y, x + 7, y, 2, color);
+        line(x + 2, y - 5, x + 7, y, 2, color);
+        line(x + 2, y + 5, x + 7, y, 2, color);
+        break;
+    case MARK:
+        round_fill((LabRect){x - 11, y + 1, 5, 8}, 2, color);
+        round_fill((LabRect){x - 2, y - 4, 5, 13}, 2, color);
+        round_fill((LabRect){x + 7, y - 9, 5, 18}, 2, color);
+        break;
+    }
+}
+
+static void panel(LabRect r)
+{
+    round_fill(r, 18, p->edge);
+    round_fill((LabRect){r.x + 1, r.y + 1, r.width - 2, r.height - 2}, 17, p->surface);
+}
+
+static void header(void)
+{
+    round_fill((LabRect){24, 21, 49, 49}, 13, p->tint);
+    icon(MARK, 48, 45, p->accent);
+    text(89, 46, TITLE, "Media Nav Lab", p->ink);
+    text(90, 67, CAPTION, "PROTOTYPE TACTILE", p->low);
+    round_fill((LabRect){464, 26, 169, 40}, 20, p->tint);
+    disk(484, 45, 4, p->accent);
+    text(499, 51, CAPTION, "DÉMO SANS SON", p->accent);
+    LabControl quit;
+    lab_control(QUIT, &quit);
+    round_fill(quit.bounds, 11, p->raised);
+    line(673, 40, 685, 52, 2, p->ink);
+    line(673, 52, 685, 40, 2, p->ink);
+    text(696, 52, BUTTON, quit.label, p->ink);
+}
+
+static void decorative_signal(void)
+{
+    static const unsigned char amplitude[] = {10, 19, 34, 52, 81, 46, 64, 34, 15, 8};
+    for (int radius = 30; radius <= 84; radius += 18)
+        ring(404, 231, radius, 1, p->edge);
+    for (int i = 0; i < 10; i++) {
+        int height = amplitude[i];
+        if (state.page == MEDIA && !state.playing)
+            height = 8;
+        round_fill((LabRect){346 + 12 * i, 231 - height / 2, 5, height}, 2,
+                   i >= 2 && i <= 7 ? p->accent : p->low);
+    }
+    disk(441, 155, 4, p->accent);
+    disk(322, 252, 3, p->low);
+}
+
+static void action_button(LabControl control, enum Icon symbol)
+{
+    LabRect r = control.bounds;
+    int highlighted = control.selected == 1 || state.page == HOME || state.page == MEDIA;
+    Color ink = highlighted ? p->on_accent : p->ink;
+
+    round_fill(r, 11, highlighted ? p->accent : p->raised);
+    text(r.x + 16, r.y + 38, BUTTON, control.label, ink);
+    if (state.page == HOME || state.page == MEDIA)
+        icon(symbol, r.x + r.width - 25, r.y + 31, ink);
+}
+
+static void primary(void)
+{
+    LabControl control;
+    panel((LabRect){24, 94, 474, 274});
+    switch (state.page) {
+    case HOME:
+        decorative_signal();
+        text(46, 128, CAPTION, "ACCUEIL", p->accent);
+        text(46, 192, DISPLAY, "Bienvenue", p->ink);
+        text(47, 229, BODY, "Essayez la radio et les médias.", p->low);
+        break;
+    case RADIO:
+        text(46, 128, CAPTION, "STATIONS MÉMORISÉES", p->accent);
+        text(46, 192, DISPLAY, frequencies[state.preset], p->ink);
+        text(state.preset == 2 ? 185 : 158, 191, TITLE, "FM", p->accent);
+        text(47, 229, BODY, "Choisissez une station simulée.", p->low);
+        round_fill((LabRect){408, 155, 62, 62}, 16, p->tint);
+        icon(RECEIVER, 439, 186, p->accent);
+        break;
+    case MEDIA:
+        decorative_signal();
+        text(46, 128, CAPTION, "MÉDIAS", p->accent);
+        text(46, 192, DISPLAY, "Lecteur", p->ink);
+        text(47, 229, BODY, state.playing ? "Lecture simulée, sans le son."
+                                         : "Aucun son en mode démo.", p->low);
+        break;
+    case DISPLAY_SETTINGS:
+        text(46, 128, CAPTION, "AFFICHAGE", p->accent);
+        text(46, 192, DISPLAY, "Apparence", p->ink);
+        text(47, 229, BODY, "Choisissez le thème de la démo.", p->low);
+        round_fill((LabRect){408, 155, 62, 62}, 16, p->tint);
+        icon(SUN, 439, 186, p->accent);
+        break;
+    default:
+        break;
+    }
+    for (int i = FIRST_PAGE_ACTION; lab_control(i, &control); i++)
+        action_button(control, state.page == HOME ? RIGHT : state.playing ? PAUSE : PLAYER);
+}
+
+static void volume(void)
+{
+    LabControl control;
+    char number[] = {'0' + state.volume / 10, '0' + state.volume % 10, '\0'};
+    panel((LabRect){514, 94, 262, 274});
+    text(536, 128, CAPTION, "AUDIO SIMULÉ", p->accent);
+    text(536, 162, TITLE, "Volume", p->ink);
+    text(536, 215, DISPLAY, number, p->ink);
+    text(597, 215, BODY, "/ 10", p->low);
+    round_fill((LabRect){706, 171, 48, 48}, 13, p->tint);
+    icon(SPEAKER, 730, 195, p->accent);
+    for (int i = 0; i < 10; i++) {
+        round_fill((LabRect){536 + 22 * i, 243, 20, 6}, 3,
+                   i < state.volume ? p->accent : p->edge);
+    }
+    for (int i = VOLUME_DOWN; i <= VOLUME_UP; i++) {
+        lab_control(i, &control);
+        LabRect r = control.bounds;
+        int cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        Color ink = i == VOLUME_DOWN ? (state.volume ? p->ink : p->low)
+                                    : (state.volume < 10 ? p->ink : p->low);
+        round_fill(r, 11, p->raised);
+        line(cx - 8, cy, cx + 8, cy, 3, ink);
+        if (i == VOLUME_UP)
+            line(cx, cy - 8, cx, cy + 8, 3, ink);
+    }
+}
+
+static void navigation(void)
+{
+    LabControl control;
+    panel((LabRect){24, 391, 752, 67});
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        lab_control(i, &control);
+        LabRect r = control.bounds;
+        if (control.selected)
+            round_fill(r, 12, p->tint);
+        icon(nav_icons[i], r.x + 28, r.y + 27, control.selected ? p->accent : p->low);
+        text(r.x + 52, r.y + 33, BUTTON, control.label, control.selected ? p->accent : p->ink);
+    }
+}
+
+void lab_draw(unsigned short *pixels)
+{
+    p = state.daylight ? &day : &night;
+    raster_begin(pixels);
+    fill((LabRect){0, 0, LAB_WIDTH, LAB_HEIGHT}, p->base);
+    header();
+    primary();
+    volume();
+    navigation();
+}

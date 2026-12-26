@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+// Compare the WinCE application's actual BitBlt output to the web build.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+
+const taps = [
+  [113, 305], [400, 300], // Radio and the third preset
+  [450, 430], [120, 300], // Media and play
+  [702, 300], [588, 300], // Raise and lower volume
+  [680, 430], [230, 300], // Display and day mode
+  [100, 300], [230, 300], // Night and day
+  [300, 430], [250, 300], // Radio and the second preset
+  [100, 430],             // Home
+];
+const { instance: { exports: lab } } = await WebAssembly.instantiate(readFileSync("build/web/lab.wasm"));
+function nextFrame(tap) {
+  if (tap) assert.equal(lab.lab_tap(...tap), 0);
+  else lab.lab_reset();
+  return new Uint16Array(lab.memory.buffer, lab.web_pixels(), 800 * 480);
+}
+
+const header = Buffer.from("P6\n800 480\n255\n");
+
+// Reference the actual QEMU screen, including scanout and RGB expansion.
+function screenDigest(rgb565) {
+  const pixels = Buffer.alloc(rgb565.length * 3);
+  for (let i = 0, j = 0; i < rgb565.length; ++i) {
+    const color = rgb565[i];
+    const r = color >> 11, g = (color >> 5) & 63, b = color & 31;
+    pixels[j++] = (r << 3) | (r >> 2);
+    pixels[j++] = (g << 2) | (g >> 4);
+    pixels[j++] = (b << 3) | (b >> 2);
+  }
+  return createHash("sha256").update(header).update(pixels).digest("hex");
+}
+if (process.argv[2] === "--reference") {
+  console.log(JSON.stringify([null, ...taps].map(tap => ({
+    tap, sha256: screenDigest(nextFrame(tap)),
+  }))));
+  process.exit(0);
+}
+
+const dir = mkdtempSync("build/compare-");
+function run(...events) {
+  execFileSync(process.argv[2], [
+    "run", "build/medianav.exe", "--cpu", "interp", "--screen", "800x480",
+    "--halt-on-unimplemented", ...events, "--message-budget", "90", "--max-frames", "24",
+    "--trace-json", dir + "/trace.jsonl",
+  ], { stdio: "inherit", timeout: 30000, env: { ...process.env, TMPDIR: resolve(dir) } });
+  const calls = readFileSync(dir + "/trace.jsonl", "utf8").trim().split("\n").map(JSON.parse);
+  for (const name of ["DestroyWindow", "DeleteDC", "DeleteObject"]) {
+    assert(calls.some(c => c.name === name && c.ret && c.status === "ok"), name);
+  }
+}
+try {
+  run("--dump-frames-to", dir,
+      ...taps.flatMap(([x, y], i) => ["--tap", `${i + 1}:${x},${y}`]),
+      "--tap", `${taps.length + 1}:714,46`);
+
+  for (let frame = 0; frame <= taps.length; ++frame) {
+    const reference = nextFrame(taps[frame - 1]);
+    const ppm = readFileSync(`${dir}/frame_${String(frame).padStart(6, "0")}.ppm`);
+    assert.deepEqual(ppm.subarray(0, header.length), header);
+    assert.equal(ppm.length, header.length + reference.length * 3);
+    for (let i = 0, j = header.length; i < reference.length; ++i, j += 3) {
+      const actual = ((ppm[j] & 248) << 8) | ((ppm[j + 1] & 252) << 3) | (ppm[j + 2] >> 3);
+      if (actual !== reference[i]) assert.fail(`Frame ${frame} differs at pixel ${i}`);
+    }
+  }
+  run("--key", "1:0x1b");
+  console.log(`Matched ${taps.length + 1} RGB565 frames and verified WinCE teardown by touch and Escape.`);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

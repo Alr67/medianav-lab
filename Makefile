@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: MIT
+CC ?= cc
+CLANG ?= clang
+PYTHON ?= python3
+RETRO ?= build/clang-retro-core-linux-x86_64
+WINCE_SDK ?= build/wince-sdk
+POCKETHLE ?= pockethle
+AA ?= build/medianav-android-auto
+QEMU ?= build/qemu/qemu-system-mipsel
+
+APP := app/lab.c app/raster.c
+HEADERS := app/lab.h app/raster.h third_party/font/glyphs.inc
+CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp
+EXPORTS := lab_reset lab_tap lab_volume web_pixels web_control
+
+.DELETE_ON_ERROR:
+.PHONY: test web serve wince test-web test-wince test-aa test-rom test-desktop test-boot test-usb \
+        test-storage test-audio test-player test-player-h264
+test: build/ui-test
+	./build/ui-test
+	$(PYTHON) -B -m unittest discover -s rom -v
+
+build build/web:
+	mkdir -p $@
+
+build/ui-test: $(APP) $(HEADERS) tests/ui.c | build
+	$(CC) $(CFLAGS_LAB) $(APP) tests/ui.c -o $@
+
+web: build/web/index.html
+
+build/web/index.html: platform/web/bundle.py platform/web/index.html platform/web/lab.js \
+                    platform/web/lab.css build/web/lab.wasm LICENSE third_party/font/LICENSE
+	$(PYTHON) $<
+
+build/web/lab.wasm: $(APP) $(HEADERS) platform/web/wasm.c | build/web
+	$(CLANG) --target=wasm32 $(CFLAGS_LAB) -ffreestanding -fno-builtin -nostdlib \
+	    -Wl,--no-entry -Wl,--export-memory $(foreach sym,$(EXPORTS),-Wl,--export=$(sym)) \
+	    $(APP) platform/web/wasm.c -o $@
+
+serve: web
+	$(PYTHON) -m http.server 8000 --bind 127.0.0.1 --directory build/web
+
+test-web: web
+	$(PYTHON) tests/ui_web.py build/web/index.html build/screenshots $(if $(CHROMIUM),--browser "$(CHROMIUM)")
+
+wince: build/medianav.exe
+
+build/libcoredll.a: $(WINCE_SDK)/defs/coredll.def
+build/libwaveout.a: tests/waveout.def
+
+build/libcoredll.a build/libwaveout.a: | build
+	"$(RETRO)/bin/llvm-dlltool" -m r4000 -d $< -l $@
+
+build/medianav.exe: $(APP) $(HEADERS) platform/wince/main.c
+build/storage-check.exe: tests/storage_wince.c
+build/audio-check.exe: tests/audio_wince.c build/libwaveout.a
+
+build/medianav.exe build/storage-check.exe build/audio-check.exe: build/libcoredll.a Makefile
+	"$(RETRO)/bin/clang" -target mipsel-pc-wince6.0-gnu -march=mips2 \
+	    $(CFLAGS_LAB) -ffreestanding -fno-builtin -nostdlib -fuse-ld=lld \
+	    $(filter %.c %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp -o $@
+
+test-wince: wince web
+	node tests/compare.mjs "$(POCKETHLE)"
+
+test-rom: | build
+	PYTHONPATH=rom $(PYTHON) -B tests/board.py "$(QEMU)"
+
+test-desktop: | build
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/boot.py "$(QEMU)" "$(IMAGE)" --desktop
+
+test-boot test-usb: wince web
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/boot.py "$(QEMU)" "$(IMAGE)" $(if $(filter test-usb,$@),--usb)
+
+# Keep the moving noise above the player's controls to test pause and resume.
+BARS = videotestsrc num-buffers=120 pattern=smpte ! \
+       'video/x-raw,format=I420,width=400,height=240,framerate=8/1' ! videoflip video-direction=vert
+
+build/bars.avi: Makefile | build
+	gst-launch-1.0 -q avimux name=mux ! filesink location=$@ \
+	    $(BARS) ! jpegenc quality=85 ! queue ! mux. \
+	    audiotestsrc freq=600 volume=0.1 samplesperbuffer=4800 num-buffers=150 ! \
+	    'audio/x-raw,rate=48000,channels=2,format=S16LE' ! queue ! mux.
+
+.INTERMEDIATE: build/bars.yuv
+build/bars.yuv: Makefile | build
+	gst-launch-1.0 -q $(BARS) ! filesink location=$@
+
+build/bars.mkv: build/bars.yuv
+	x264 --log-level warning --input-res 400x240 --fps 8 --keyint 8 \
+	    --profile baseline --preset ultrafast -o $@ $<
+
+test-player: build/bars.avi
+test-player-h264: build/bars.mkv
+
+test-player test-player-h264:
+	@test -n "$(IMAGE)" && test -n "$(PLAYER)" || \
+	    { echo "Set IMAGE and PLAYER as described in docs/development.md" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/player.py "$(QEMU)" "$(IMAGE)" "$(PLAYER)" "$<"
+
+test-storage: build/storage-check.exe
+test-audio: build/audio-check.exe
+
+test-storage test-audio:
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" "$(@:test-%=%)"
+
+test-aa: | build
+	$(CC) -O2 -I$(AA)/platform/wince $(AA)/tests/test_wait.c \
+	    $(AA)/platform/wince/wait.c $(AA)/platform/wince/night.c -o build/aa-wait
+	./build/aa-wait
+	$(CC) -O2 -I$(AA)/platform/ehci $(AA)/tests/test_ehci.c \
+	    $(AA)/platform/ehci/ehci.c -o build/aa-ehci
+	./build/aa-ehci
+	$(CC) -O2 -I$(AA)/platform/dshow $(AA)/tests/test_filler.c \
+	    $(AA)/platform/dshow/filler.c -o build/aa-filler
+	./build/aa-filler
+	$(CC) -O2 -I$(AA)/platform/windows $(AA)/tests/test_down3.c \
+	    $(AA)/platform/windows/down3.c -lm -o build/aa-down3
+	./build/aa-down3

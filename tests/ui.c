@@ -1,0 +1,117 @@
+/* SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <limits.h>
+#include <string.h>
+
+#include "raster.h"
+
+static unsigned short pixels[LAB_WIDTH * LAB_HEIGHT + 2];
+
+static LabControl control(int index)
+{
+    LabControl result;
+    assert(lab_control(index, &result));
+    assert(result.bounds.x >= 0);
+    assert(result.bounds.y >= 0);
+    assert(result.bounds.x + result.bounds.width <= LAB_WIDTH);
+    assert(result.bounds.y + result.bounds.height <= LAB_HEIGHT);
+    assert(result.bounds.width >= 44 && result.bounds.height >= 44);
+    return result;
+}
+
+static void tap(int index)
+{
+    LabRect r = control(index).bounds;
+    assert(!lab_tap(r.x + r.width / 2, r.y + r.height / 2));
+}
+
+static unsigned short draw(void)
+{
+    pixels[0] = 123;
+    pixels[LAB_WIDTH * LAB_HEIGHT + 1] = 456;
+    lab_draw(pixels + 1);
+    assert(pixels[0] == 123 && pixels[LAB_WIDTH * LAB_HEIGHT + 1] == 456);
+    return pixels[1];
+}
+
+static void render_text(const char *label)
+{
+    raster_begin(pixels);
+    fill((LabRect){0, 0, LAB_WIDTH, LAB_HEIGHT}, 0);
+    text(10, 60, DISPLAY, label, 0xffff);
+}
+
+/* Every French accented letter has its own glyph; truncated UTF-8 stays in bounds. */
+static void check_french_glyphs(void)
+{
+    static const char *const letters[] = {"À", "Ç", "É", "à", "â", "ç", "è", "é",
+                                          "ê", "ë", "î", "ï", "ô", "ù", "û", "ü"};
+    static unsigned short fallback[LAB_WIDTH * LAB_HEIGHT];
+
+    render_text("?");
+    memcpy(fallback, pixels, sizeof fallback);
+    for (unsigned i = 0; i < sizeof letters / sizeof letters[0]; i++) {
+        render_text(letters[i]);
+        assert(memcmp(fallback, pixels, sizeof fallback) != 0);
+    }
+    render_text("\xc3");
+    assert(memcmp(fallback, pixels, sizeof fallback) == 0);
+}
+
+int main(void)
+{
+    LabControl unused;
+    unsigned short dark;
+
+    check_french_glyphs();
+    lab_reset();
+    assert(control(0).selected == 1 && lab_volume() == 6);
+    assert(strcmp(control(6).label, "Quitter") == 0);
+    assert(lab_tap(714, 46) == 1);
+    assert(lab_tap(651, 46) == 0);
+    assert(strcmp(control(7).label, "Voir la radio") == 0);
+    assert(!lab_control(INT_MIN, &unused) && !lab_control(8, &unused));
+    dark = draw();
+    lab_tap(-1, -1);
+    lab_tap(221, 338);
+    lab_tap(23, 411);
+    assert(control(0).selected == 1);
+
+    lab_tap(46, 276);
+    assert(control(1).selected == 1 && control(7).selected == 1);
+    assert(strcmp(control(9).label, "FM 103,2") == 0);
+    tap(9);
+    assert(control(9).selected == 1 && control(7).selected == 0);
+    assert(draw() == dark);
+
+    tap(2);
+    assert(control(2).selected == 1);
+    assert(strcmp(control(7).label, "Lire la démo") == 0);
+    tap(7);
+    assert(strcmp(control(7).label, "Pause démo") == 0);
+    assert(draw() == dark);
+    tap(1);
+    assert(control(9).selected == 1);
+    tap(2);
+    assert(strcmp(control(7).label, "Pause démo") == 0);
+    tap(7);
+    assert(strcmp(control(7).label, "Lire la démo") == 0);
+
+    for (int i = 0; i < 12; i++)
+        tap(5);
+    assert(lab_volume() == 10);
+    for (int i = 0; i < 12; i++)
+        tap(4);
+    assert(lab_volume() == 0);
+
+    tap(3);
+    assert(control(3).selected == 1 && control(7).selected == 1);
+    tap(8);
+    assert(control(8).selected == 1 && control(7).selected == 0);
+    assert(draw() != dark);
+    tap(0);
+    assert(control(0).selected == 1 && draw() != dark);
+    lab_reset();
+    assert(control(0).selected == 1 && lab_volume() == 6 && draw() == dark);
+    return 0;
+}

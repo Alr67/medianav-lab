@@ -1,0 +1,36 @@
+# Existing projects and next experiments
+
+The lab targets the Windows CE 6 MIPS generation of Media Nav Evolution. Version 9.1.3 is a useful starting point for research. Confirm the installed version, hardware revision, display and connected accessories on each unit before assuming compatibility.
+
+## What we can already test
+
+| Project | How it fits | Evidence in this lab |
+| --- | --- | --- |
+| [QEMU](https://www.qemu.org/download/) | CPU execution, timers, USB host, storage, display surface and audio backends. The lab models the missing board devices. | The [system tests](emulation.md#verify-the-guest) exercise a real CE kernel, Explorer, a synthetic eMMC, USB storage, display, touch and stereo playback. |
+| [PocketPC3630 / PocketHLE](https://github.com/SzupoTseng/PocketPC3630) | Fast iteration on a CE application with emulated APIs. | A [frame comparison](development.md#compare-the-mips-and-web-builds) checks the MIPS executable without firmware. |
+| [Clang Retro](https://github.com/clang-retro/toolchain) and [wince-sdk](https://github.com/clang-retro/wince-sdk) | Cross-compile small CE applications on Linux. | The dashboard, storage probe and waveOut probe run in the guest. The full LG SDK is outside this build. |
+| [SnurkPlayer](https://github.com/m-a-x-s-e-e-l-i-g/SnurkPlayer) | A standalone GPL player originally aimed at first-generation MediaNav. | The unmodified executable [plays two synthetic clips](development.md#play-video-through-windows-ce) from a virtual USB stick. The AVI test also checks the PCM path. |
+| [Media Nav Android Auto](https://github.com/EllieCZSK/medianav-android-auto) | A separate MIT project for wired phone projection on CE. | [Four portable tests](development.md#check-android-auto-components) run here. The author's [field notes](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/docs/firmware-9.1.3.md) describe a single 9.1.3 vehicle. The lab has no verified phone session. |
+
+Keep external projects in their own trees. The lab passes files and command-line arguments between them. The MIT licence covers the lab's own code. Each external program and its dependencies retain their upstream terms.
+
+## Lessons from other head units
+
+[DrumSlayers' PSA NAC emulator](https://github.com/DrumSlayers/psa-nac-emulator) separates application experiments, system boot and a simulated car. That separation also works here. The board and operating system differ, so the NAC machine and CAN definitions cannot establish how the Renault hardware works.
+
+The [EvoTech source snapshot](https://github.com/yosicovich/MediaNavMods) documents ideas for the 9.1.3 interface. Its author describes an incomplete recovery and non-commercial reuse conditions. The [test kernel](emulation.md#check-the-input-first) comes from a separate reconstruction. Keep these inputs outside the lab's own source tree.
+
+[MAXmade](https://github.com/m-a-x-s-e-e-l-i-g/MediaNav-to-Evolution-Upgrade) targets first-generation MediaNav hardware and explicitly excludes factory Evolution units. [AutoKitMIPS](https://github.com/debeliakvitalii-ux/AutoKitMIPS-LAN2100) targets a CE 5 LAN2100 with an external adapter. Neither project establishes a working CarPlay setup for a factory Evolution running 9.1.3.
+
+## What to explore next
+
+| Experience | Next useful evidence | What it depends on |
+| --- | --- | --- |
+| Everyday controls | Have a passenger try choosing a preset, changing contrast and returning home in the [offline demo](../README.md#try-the-dashboard). Record missed taps and confusing labels. | No firmware. Start with the family's common tasks. |
+| LG home screen and radio | Identify the launcher, applications and required resources in an authorized backup. Boot a disposable copy and record the first missing dependency. | Matching application storage and a model of the relevant controller responses. The CE kernel alone lacks the factory applications. |
+| Media and calls | Test focus loss, removal of a virtual USB device during playback and restoration of the previous screen. | Radio routing, microphone, Bluetooth and amplifier control require separate evidence. A valid PCM stream covers only the digital output path. |
+| Maps and guidance | Check [Renault map availability](https://renault-mapupdate.naviextras.com/) for the actual unit and region. Evaluate large destination shortcuts with synthetic locations. | A compatible navigation program and properly licensed maps for offline use. |
+| Phone projection | Keep the upstream USB and media components isolated. Test session teardown, source restoration and camera interruptions before considering integration. | A phone or a simulated peer, the matching media components and LG audio routing. The lab does not run the installer. |
+| Vehicle integration | Model a controller only from documented interfaces or authorized observations. Check camera priority, steering buttons, power loss and recovery on a spare bench unit. | Exact hardware, wiring and a recovery method independent of the normal UI. |
+
+A test on a PC cannot establish safe behaviour while driving. The project currently provides no procedure for modifying a car.

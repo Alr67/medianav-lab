@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Smoke-test the QEMU board with a synthetic MIPS little-endian image."""
+
+import os
+from pathlib import Path
+import select
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+from run import install_exit_handlers
+
+
+WIDTH, HEIGHT = 800, 480
+PIXELS = (
+    (0, 0, 0xF800, bytes((255, 0, 0))),
+    (1, 0, 0x001F, bytes((0, 0, 255))),
+    (799, 0, 0x07E0, bytes((0, 255, 0))),
+    (0, 1, 0xF800, bytes((255, 0, 0))),
+    (799, 479, 0x0410, bytes((0, 130, 132))),
+)
+MARKER = b"medianav board ok\n"
+TIMEOUT = 10
+SECTOR = 5
+ORIGINAL = b"\x5a" * 512
+WORDS = ((0, 0x12345678), (4, 0xA5C3F00F), (256, 0xDEADBEEF), (508, 0x0BADCAFE))
+
+
+def guest(unsupported=False):
+    # The board loads the raw image at 0x80100000 and enters at +4.
+    code = [0]
+    zero, t0, t1, t2 = 0, 8, 9, 10
+
+    def insn(op, rs, rt, immediate):
+        code.append(op << 26 | rs << 21 | rt << 16 | (immediate & 0xFFFF))
+
+    def load(reg, value):
+        insn(0x0F, zero, reg, value >> 16)  # lui
+        if value & 0xFFFF:
+            insn(0x0D, reg, reg, value)  # ori
+
+    def store(offset, value, op=0x2B):  # sw
+        load(t1, value)
+        insn(op, t0, t1, offset)
+
+    def expect(value):
+        load(t2, value)
+        insn(0x05, t1, t2, -1)  # bne: park here if the check fails
+        code.append(0)
+
+    def wait_bit(offset):
+        insn(0x23, t0, t1, offset)  # lw
+        insn(0x0C, t1, t1, 1)  # andi
+        insn(0x04, t1, zero, -3)  # beq back to the load
+        code.append(0)
+
+    if unsupported:
+        load(t0, 0xB5000000)
+        insn(0x23, t0, t1, 0)  # lw from the unsupported LCD offset zero
+    else:
+        # Map VA 0x40000000 to the first MiB of the media RAM bank.
+        for reg, value in ((0, 0), (5, 0x001FE000), (10, 0x40000000),
+                           (2, (0x30000000 >> 6) | 0x17), (3, 0)):
+            load(t1, value)
+            code.append(0x40800000 | t1 << 16 | reg << 11)  # mtc0
+        code.extend((0xC0, 0x42000002, 0xC0))  # tlbwi with hazard barriers
+        for x, y, rgb565, _ in PIXELS:
+            address = 0x40000000 + 2 * (y * WIDTH + x)
+            load(t0, address)
+            store(0, rgb565, 0x29)  # sh
+
+        # Enable the modelled full-screen RGB565 window.
+        load(t0, 0xB5000000)
+        for offset, value in ((0x100, 0x3FE), (0x104, 0x2C58F9DF),
+                              (0x108, 0x864000), (0x10C, 0x30000000),
+                              (0x24, 1), (0x48, 3), (0x4C, 1)):
+            store(offset, value)
+        load(t0, 0xB0200000)
+        store(0x48, 1 << (91 - 64))  # unmask LCD IRQ in GPIC bank 2
+        insn(0x23, t0, t1, 0x30)  # lw from GPIC IRQ number
+        expect(0xFF)
+
+        # Wait for the next virtual LCD refresh to raise the interrupt.
+        load(t0, 0xB5000000)
+        wait_bit(0x48)
+        load(t0, 0xB0200000)
+        insn(0x23, t0, t1, 0x30)
+        expect(91)
+        store(0x28, 1 << (91 - 64))  # GPIC ack cannot clear an active level.
+        insn(0x23, t0, t1, 0x30)
+        expect(91)
+        code.append(0x40000000 | t1 << 16 | 13 << 11)  # mfc0 Cause
+        insn(0x0C, t1, t1, 1 << 10)  # IP2
+        expect(1 << 10)
+        load(t0, 0xB5000000)
+        store(0x48, 3)
+        load(t0, 0xB0200000)
+        insn(0x23, t0, t1, 0x30)
+        expect(0xFF)
+
+        # eMMC: write one sector by DMA, then read it back into another buffer.
+        def command(index, argument=0):
+            load(t0, 0xB0600000)  # SD controller
+            store(0x24, argument)
+            store(0x20, index << 8 | 1)
+
+        def dma(command_word, source, destination):
+            descriptor = 0x200000
+            load(t0, 0xA0000000 + descriptor)
+            for offset, value in ((0, command_word), (4, 512), (8, source),
+                                  (16, destination), (28, descriptor >> 5)):
+                store(offset, value)
+            load(t0, 0xB4002000)  # DMA channel 0
+            store(4, descriptor)
+            store(0, 1)
+            store(0x0C, 1)  # doorbell
+            insn(0x23, t0, t1, 0x10)  # lw from channel IRQ
+            expect(1)
+            store(0x10, 0)
+
+        for index, argument in ((0, 0), (1, 0xC0100000), (2, 0),
+                                (3, 0x01580000), (7, 0x01580000)):
+            command(index, argument)
+        load(t0, 0xA0201000)
+        for offset, value in WORDS:
+            store(offset, value)
+        load(t0, 0xB0600000)
+        store(0x14, 511)  # one 512-byte block
+        command(24, SECTOR)
+        dma(0xBE8A1904, 0x201000, 0x10600000)
+        command(17, SECTOR)
+        dma(0x93FA1904, 0x10600004, 0x202000)
+        load(t0, 0xA0202000)
+        for offset, value in WORDS:
+            insn(0x23, t0, t1, offset)
+            expect(value)
+
+        # Chain a full sector and its last half through PSC2 TX on channel 2.
+        for address, size, source, link in ((0x200000, 512, 0x202000, 0x200040),
+                                            (0x200040, 256, 0x202100, 0x200000)):
+            load(t0, 0xA0000000 + address)
+            for offset, value in ((0, 0xBF251904), (4, size), (8, source),
+                                  (16, 0x10A0201C), (28, link >> 5)):
+                store(offset, value)
+        # Queue and cancel on channel 3 before TX starts. Channel 2 must
+        # subsequently own the output and the original descriptors.
+        for channel in (3, 2):
+            load(t0, 0xB4002000 + channel * 0x100)
+            store(4, 0x200000)
+            store(0, 9)
+            store(0x0C, 1)
+            if channel == 3:
+                store(0, 8)
+        load(t0, 0xB0A02000)
+        for offset, value in ((0, 3), (4, 3), (8, 0xF41D34F0), (0x10, 1)):
+            store(offset, value)
+        load(t0, 0xB4002200)
+        for _ in range(2):
+            wait_bit(0x10)
+            store(0x10, 0)
+        store(0, 8)
+        load(t0, 0xB0A02000)
+        store(0x10, 2)
+        load(t0, 0xB5000000)
+        for _ in range(4):  # drain the QEMU audio backend before shutdown
+            store(0x48, 3)
+            wait_bit(0x48)
+
+        load(t0, 0xB0102000)  # UART2
+        store(0x100, 3)
+        for byte in MARKER:
+            store(4, byte)
+
+    insn(0x04, zero, zero, -1)  # park until the host stops the VM
+    code.append(0)
+    return struct.pack(f"<{len(code)}I", *code)
+
+
+def capture(command, directory):
+    # QEMU puts the snapshot overlay in TMPDIR.
+    with subprocess.Popen(command + ["-monitor", "stdio"], cwd=directory,
+                          env={**os.environ, "TMPDIR": str(directory)},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as vm:
+        output = bytearray()
+        try:
+            deadline = time.monotonic() + TIMEOUT
+            while MARKER not in output:
+                ready, _, _ = select.select([vm.stdout], [], [],
+                                            max(0, deadline - time.monotonic()))
+                data = os.read(vm.stdout.fileno(), 4096) if ready else b""
+                if not data or time.monotonic() >= deadline:
+                    raise RuntimeError(f"Guest did not reach the UART2 marker: {output!r}")
+                output.extend(data)
+            monitor_output, _ = vm.communicate(b"screendump screen.ppm\nquit\n",
+                                               timeout=TIMEOUT)
+            if vm.returncode or not (directory / "screen.ppm").exists():
+                raise RuntimeError(f"QEMU screendump failed ({vm.returncode}): {monitor_output!r}")
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait(timeout=TIMEOUT)
+
+    expected_pcm = bytearray(512)
+    for offset, value in WORDS:
+        struct.pack_into("<I", expected_pcm, offset, value)
+    with wave.open(str(directory / "sound.wav"), "rb") as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (48000, 2, 2):
+            raise RuntimeError("Expected 48 kHz stereo S16LE output")
+        if wav.readframes(wav.getnframes()) != expected_pcm + expected_pcm[256:]:
+            raise RuntimeError(f"Incorrect PCM from chained DMA descriptors ({wav.getnframes()} frames)")
+
+    header = f"P6\n{WIDTH} {HEIGHT}\n255\n".encode()
+    image = (directory / "screen.ppm").read_bytes()
+    if not image.startswith(header) or len(image) != len(header) + WIDTH * HEIGHT * 3:
+        raise RuntimeError("Expected an 800x480 RGB screendump")
+    for x, y, _, expected in (*PIXELS, (1, 1, 0, bytes(3))):
+        offset = len(header) + 3 * (y * WIDTH + x)
+        actual = image[offset:offset + 3]
+        if actual != expected:
+            raise RuntimeError(f"Pixel ({x}, {y}) is {actual.hex()}, expected {expected.hex()}")
+
+
+def main(executable):
+    Path("build").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="medianav-board-", dir="build") as tmp:
+        directory = Path(tmp).resolve()
+        kernel = directory / "guest.bin"
+        command = [str(Path(executable).resolve()), "-M", "medianav", "-kernel", str(kernel),
+                   "-display", "none", "-icount", "shift=3,sleep=off"]
+        disk = directory / "synthetic.img"
+        with disk.open("wb") as image:
+            image.truncate(4 << 30)  # sparse
+            image.seek(SECTOR * 512)
+            image.write(ORIGINAL)
+        drive = "if=sd,file=synthetic.img,format=raw"
+        kernel.write_bytes(guest())
+        capture(command + ["-drive", drive + ",snapshot=on", "-audio",
+                           "wav,path=sound.wav,out.frequency=48000"], directory)
+        with disk.open("rb") as image:
+            image.seek(SECTOR * 512)
+            if image.read(512) != ORIGINAL:
+                raise RuntimeError("Guest write reached the raw image despite snapshot=on")
+        result = subprocess.run(command + ["-drive", drive, "-monitor", "none"],
+                                cwd=directory, capture_output=True, timeout=TIMEOUT)
+        if result.returncode != 1 or b"snapshot=on" not in result.stderr:
+            raise RuntimeError(f"Writable drive exited {result.returncode}: {result.stderr!r}")
+        kernel.write_bytes(guest(unsupported=True))
+        result = subprocess.run(command + ["-monitor", "none"],
+                                capture_output=True, timeout=TIMEOUT)
+        if result.returncode != 2 or b"unmodelled read32 at 0x15000000" not in result.stderr:
+            raise RuntimeError(f"Unsupported MMIO exited {result.returncode}: {result.stderr!r}")
+    print("PASS: UART2, LCD refresh IRQ, RGB565 screendump, eMMC snapshot "
+          "round-trip, stereo PCM via chained DMA and unsupported MMIO")
+
+
+if __name__ == "__main__":
+    install_exit_handlers()
+    if len(sys.argv) != 2:
+        sys.exit(f"Usage: {sys.argv[0]} path/to/qemu-system-mipsel")
+    main(sys.argv[1])

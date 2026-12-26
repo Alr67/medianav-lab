@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c151c">
+  <title>Media Nav Lab</title>
+  <style>$css</style>
+  <script type="module">
+    const wasm = "$wasm";
+    $js
+  </script>
+</head>
+<body>
+  <main>
+    <h1 class="visually-hidden">Media Nav Lab</h1>
+    <p class="visually-hidden">Démo tactile hors ligne. La radio, la lecture et le volume sont simulés.</p>
+    <div id="dashboard">
+      <canvas width="800" height="480" aria-hidden="true"></canvas>
+      <div id="actions" role="group" aria-label="Options de l’écran actuel"></div>
+      <div id="volume" role="group" aria-label="Volume de démo"></div>
+      <nav aria-label="Écrans du tableau de bord"></nav>
+      <p id="status" role="status">Chargement du tableau de bord…</p>
+    </div>
+    <button id="restart" type="button" hidden>Relancer la démo</button>
+    <noscript><p>Ce tableau de bord nécessite JavaScript et WebAssembly.</p></noscript>
+  </main>
+</body>
+</html>
+<!--
+$license
+$font_license
+-->

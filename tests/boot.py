@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: MIT
+"""Exercise Explorer or the demo through the CE kernel, display and touch drivers."""
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import tempfile
+import time
+
+from run import install_exit_handlers, board_command, load_kernel, make_demo
+
+
+def rpc(vm, command, **arguments):
+    vm.stdin.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+    while select.select([vm.stdout], [], [], 5)[0]:
+        line = vm.stdout.readline()
+        if not line:
+            raise RuntimeError(f"QEMU exited while handling {command}")
+        response = json.loads(line)
+        if "error" in response:
+            raise RuntimeError(response["error"])
+        if "return" in response:
+            return response["return"]
+    raise TimeoutError(f"No response to {command}")
+
+
+def button(vm, point):
+    events = [
+        {"type": "abs", "data": {"axis": axis, "value": pos * 32767 // last}}
+        for axis, pos, last in zip("xy", point, (799, 479))
+    ]
+    events.append({"type": "btn", "data": {"button": "left", "down": True}})
+    rpc(vm, "input-send-event", events=events)
+
+
+def release(vm):
+    rpc(vm, "input-send-event", events=[
+        {"type": "btn", "data": {"button": "left", "down": False}}
+    ])
+
+
+def capture(vm, directory):
+    screen = directory / "frame.ppm"
+    rpc(vm, "screendump", filename=str(screen))
+    return screen.read_bytes()
+
+
+def expect_screen(vm, directory, label, *expected, timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(0.10)
+        digest = hashlib.sha256(capture(vm, directory)).hexdigest()
+        if digest in expected:
+            print(f"Matched {label}", flush=True)
+            return digest
+    raise TimeoutError(f"{label} did not match. Last screen SHA-256 {digest}")
+
+
+def double_click(vm, point):
+    for _ in range(2):
+        button(vm, point)
+        time.sleep(0.065)
+        release(vm)
+        time.sleep(0.07)
+
+
+def exercise_desktop(vm, directory, usb_folder=None):
+    # Reference hashes for the documented CE build with no eMMC attached.
+    desktop = "7eca37cd4920dee087cb7199b9ca0348d285803a711c9bf1a96024a02cf42d41"
+    selected = "dc658339244d8aa0d9dab99d199d0fba6521a5014dc583389d46cc02b534fbeb"
+    expect_screen(vm, directory, "Windows CE desktop", desktop, timeout=30)
+    # Explorer can reset the selection once during USB discovery. Only repeat
+    # a single tap on the unchanged desktop, outside the double-click window.
+    for attempt in range(2):
+        button(vm, (37, 93))
+        time.sleep(0.06)
+        release(vm)
+        if not attempt:
+            time.sleep(0.6)
+            if hashlib.sha256(capture(vm, directory)).hexdigest() == desktop:
+                continue
+        expect_screen(vm, directory, "Recycle Bin selection", selected)
+        break
+    double_click(vm, (37, 19))
+    if not usb_folder:
+        expect_screen(vm, directory, "My Device folder",
+                      "4b6608b215e0a6de2c29b365ad0647115dcc5faf87e596a63fed7e380b988fa2")
+        return
+    # Explorer appends MD when it mounts after the folder opens. Otherwise it sorts by name.
+    layouts = {
+        "05ca33bba16730f38718a214d6b37878aeefb9555d9c20d6d779bd94e1f08914": (186, 69),
+        "03c4036f7c1cd3dd066da3d05ca67beeee700a630cdc2fc80d2930ab4297d292": (636, 69),
+    }
+    folder = expect_screen(vm, directory, "My Device with USB", *layouts, timeout=15)
+    double_click(vm, layouts[folder])
+    expect_screen(vm, directory, "USB folder", usb_folder)
+    # Explorer paints the folder before it accepts a double-click on its files.
+    time.sleep(0.20)
+    double_click(vm, (32, 70))
+
+
+def exercise_demo(vm, directory):
+    frames = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--reference"]))
+    for index, frame in enumerate(frames):
+        tap = frame["tap"]
+        if tap:
+            button(vm, tap)
+        expect_screen(vm, directory, f"frame {index} ({tap or 'home'})",
+                      frame["sha256"], timeout=5 if tap else 30)
+        if tap:
+            release(vm)
+            time.sleep(0.10)
+
+
+def make_stick(directory):
+    stick = directory / "stick.img"
+    subprocess.run(["mformat", "-i", str(stick), "-C", "-T", "131072", "-F", "::"], check=True)
+    return stick
+
+
+@contextmanager
+def guest(qemu, image, directory, *, desktop, stick=None, audio="none"):
+    kernel = directory / "nk.raw"
+    kernel.write_bytes(load_kernel(image))
+    disk = None if desktop else make_demo(directory)
+    command = board_command(qemu, kernel, disk, False, desktop=desktop, usb=stick, audio=audio)
+    with subprocess.Popen(command + ["-qmp", "stdio"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, bufsize=0,
+                          env={**os.environ, "TMPDIR": str(directory)}) as vm:
+        try:
+            rpc(vm, "qmp_capabilities")
+            yield vm
+            rpc(vm, "quit")
+            if vm.wait(timeout=5):
+                raise RuntimeError(f"QEMU exited with {vm.returncode}")
+        finally:
+            if vm.poll() is None:
+                vm.kill()
+                vm.wait(timeout=5)
+
+
+def main(qemu, image, desktop, usb):
+    with tempfile.TemporaryDirectory(dir="build") as tmp:
+        directory = Path(tmp).resolve()
+        stick = None
+        if usb:
+            stick = make_stick(directory)
+            subprocess.run(["mcopy", "-i", str(stick), "build/medianav.exe", "::/Lab.exe"], check=True)
+        with guest(qemu, image, directory, desktop=desktop or usb, stick=stick) as vm:
+            if desktop:
+                exercise_desktop(vm, directory)
+                return
+            if usb:
+                exercise_desktop(vm, directory,
+                                 "4d96febb577c86b7acb7367c7af2ba0bccf82628e43d9df633b8fc58230bc7c6")
+            exercise_demo(vm, directory)
+            if usb:
+                button(vm, (714, 46))
+                time.sleep(0.10)
+                release(vm)
+                expect_screen(vm, directory, "return to Explorer",
+                              "e997c2b897b7e2e043dd7e2ecb8422135f368ff6e335683785323b2c2c707cd5")
+
+
+if __name__ == "__main__":
+    install_exit_handlers()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("qemu", type=Path)
+    parser.add_argument("image", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--desktop", action="store_true")
+    mode.add_argument("--usb", action="store_true")
+    options = parser.parse_args()
+    main(options.qemu, options.image, options.desktop, options.usb)
