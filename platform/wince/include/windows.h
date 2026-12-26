@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* CE 6 MIPS declarations used by the audio and USB checks. */
+/* CE 6 MIPS declarations used by the lab and its device checks. */
 #pragma once
 #include <stddef.h>
 
@@ -108,3 +108,16 @@ IMPORT BOOL DeleteFileW(LPCTSTR);
 IMPORT BOOL DeviceIoControl(HANDLE, DWORD, LPVOID, DWORD, LPVOID, DWORD, PDWORD, LPVOID);
 IMPORT BOOL ReadFile(HANDLE, LPVOID, DWORD, PDWORD, LPVOID);
 IMPORT BOOL WriteFile(HANDLE, LPCVOID, DWORD, PDWORD, LPVOID);
+
+typedef struct {
+    DWORD length, baud, flags;
+    WORD reserved, xon_limit, xoff_limit;
+    BYTE bits, parity, stop;
+    char chars[5];
+    WORD reserved1;
+} DCB;
+_Static_assert(sizeof(DCB) == 28 && offsetof(DCB, bits) == 18, "CE serial port layout");
+IMPORT BOOL GetCommState(HANDLE, DCB *);
+IMPORT BOOL SetCommState(HANDLE, const DCB *);
+IMPORT BOOL SetCommTimeouts(HANDLE, const DWORD *);
+IMPORT BOOL ClearCommError(HANDLE, DWORD *, DWORD *);

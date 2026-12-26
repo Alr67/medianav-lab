@@ -7,12 +7,17 @@
 
 #define BAUD 9600
 
-typedef struct {
+struct MediaNavGps {
     MediaNavUart *uart;
     QEMUTimer *timer;
     char *sentences;
     unsigned index;
-} Gps;
+};
+
+static int64_t next_second(int64_t now)
+{
+    return (now / NANOSECONDS_PER_SECOND + 1) * NANOSECONDS_PER_SECOND;
+}
 
 static char *fix(int64_t second)
 {
@@ -38,7 +43,7 @@ static char *fix(int64_t second)
 
 static void transmit(void *opaque)
 {
-    Gps *g = opaque;
+    MediaNavGps *g = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t next = now + DIV_ROUND_UP(10LL * NANOSECONDS_PER_SECOND, BAUD);
 
@@ -49,15 +54,25 @@ static void transmit(void *opaque)
     medianav_uart_receive(g->uart, BAUD, g->sentences[g->index++]);
     if (!g->sentences[g->index]) {
         g_clear_pointer(&g->sentences, g_free);
-        next = (next / NANOSECONDS_PER_SECOND + 1) * NANOSECONDS_PER_SECOND;
+        next = next_second(next);
     }
     timer_mod_ns(g->timer, next);
 }
 
-void medianav_gps_init(MediaNavUart *uart)
+MediaNavGps *medianav_gps_init(MediaNavUart *uart)
 {
-    Gps *g = g_new0(Gps, 1);
+    MediaNavGps *g = g_new0(MediaNavGps, 1);
     g->uart = uart;
     g->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, transmit, g);
-    timer_mod_ns(g->timer, NANOSECONDS_PER_SECOND);
+    return g;
+}
+
+void medianav_gps_enable(MediaNavGps *g, bool enabled)
+{
+    if (enabled) {
+        timer_mod_ns(g->timer, next_second(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)));
+    } else {
+        timer_del(g->timer);
+        g_clear_pointer(&g->sentences, g_free);
+    }
 }

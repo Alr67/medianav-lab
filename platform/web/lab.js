@@ -44,6 +44,7 @@ function start({ exports: lab }) {
         button = document.createElement("button");
         button.type = "button";
         button.addEventListener("click", (event) => {
+          const previousGps = lab.lab_showing_gps();
           if (lab.lab_tap(Number(button.dataset.x), Number(button.dataset.y)) === 1) {
             dashboard.hidden = true;
             restart.hidden = false;
@@ -52,8 +53,8 @@ function start({ exports: lab }) {
           }
           const previousScreen = nav.querySelector('[aria-current="page"]');
           render();
-          if (event.detail === 0 &&
-              previousScreen !== nav.querySelector('[aria-current="page"]')) {
+          if (event.detail === 0 && (previousGps !== lab.lab_showing_gps() ||
+              previousScreen !== nav.querySelector('[aria-current="page"]'))) {
             focusAction();
           }
         });
@@ -81,22 +82,30 @@ function start({ exports: lab }) {
     for (; i < buttons.length; i++) {
       buttons[i].hidden = true;
     }
+    if (lab.lab_showing_gps()) {
+      screen = "GPS simulé. Latitude 48,8584 nord, longitude 2,2945 est. " +
+               "8 satellites, altitude 35 mètres, midi UTC";
+    }
     const message = `Écran ${screen}. Volume de démo ${lab.lab_volume()} sur 10.`;
     if (status.textContent !== message) {
       status.textContent = message;
     }
   }
 
+  function reset() {
+    lab.lab_reset();
+    lab.web_gps(2, 43200); // LAB_GPS_FIX, noon UTC
+    render();
+  }
+
   restart.addEventListener("click", () => {
     restart.hidden = true;
     dashboard.hidden = false;
-    lab.lab_reset();
-    render();
+    reset();
     focusAction();
   });
   status.classList.add("visually-hidden");
-  lab.lab_reset();
-  render();
+  reset();
 }
 
 try {

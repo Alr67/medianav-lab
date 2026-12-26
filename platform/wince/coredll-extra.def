@@ -10,3 +10,8 @@ EXPORTS
     memset
     memcmp
     strlen
+    strtol
+    GetCommState
+    SetCommState
+    SetCommTimeouts
+    ClearCommError

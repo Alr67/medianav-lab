@@ -131,6 +131,14 @@ class RunTests(unittest.TestCase):
         self.assertEqual(command[command.index("-serial") + 1], "none")
         self.assertEqual(command[command.index("-nic") + 1], "none")
 
+    def test_gps_dashboard_only_for_demo_with_simulated_receiver(self):
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)), \
+                mock.patch("run.make_demo", return_value=self.image) as make:
+            self.assertEqual(self.boot("--demo", "--gps-sim")[0], 0)
+            self.assertEqual(make.call_args.args[1], self.root / "build/medianav-gps.exe")
+            self.assertEqual(self.boot("--demo")[0], 0)
+            self.assertIsNone(make.call_args.args[1])
+
     def test_rejects_bad_images_and_options(self):
         with mock.patch("subprocess.run") as process:
             for data in (bootable(entry=0x80100100), b"not an image"):

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Run both CE wave devices in both directions at once. Needs --mic-tone. */
-#include "include/windows.h"
+#include <windows.h>
 
 /* 500 ms each. CE can cancel up to 96 frames at the end of device 1 playback. */
 enum { FRAMES0 = 24000, FRAMES1 = 4000, PADDING1 = 256, STREAMS = 4 };

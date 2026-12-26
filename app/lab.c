@@ -2,7 +2,7 @@
 #include "lab.h"
 #include "raster.h"
 
-enum Page { HOME, RADIO, MEDIA, DISPLAY_SETTINGS, PAGE_COUNT };
+enum Page { HOME, RADIO, MEDIA, DISPLAY_SETTINGS, PAGE_COUNT, POSITION };
 enum Action {
     GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT,
     FIRST_PAGE_ACTION
@@ -32,6 +32,8 @@ static const char *const presets[] = {"FM 88,4", "FM 94,7", "FM 103,2"};
 static struct {
     enum Page page;
     enum LabPlayer player;
+    enum LabGps gps;
+    LabPosition position;
     int volume, preset, playing, daylight, mkv;
 } state;
 static const Palette *p;
@@ -44,12 +46,31 @@ void lab_reset(void)
     state.playing = 0;
     state.daylight = 0;
     state.player = LAB_SIMULATED;
+    state.gps = LAB_GPS_OFF;
     state.mkv = 0;
 }
 
 void lab_set_player(enum LabPlayer player)
 {
     state.player = player;
+}
+
+void lab_set_gps(enum LabGps status, const LabPosition *position)
+{
+    state.gps = status;
+    if (status == LAB_GPS_FIX) {
+        if (position)
+            state.position = *position;
+        else
+            state.gps = LAB_GPS_WAITING;
+    }
+    if (status == LAB_GPS_OFF && state.page == POSITION)
+        state.page = HOME;
+}
+
+int lab_showing_gps(void)
+{
+    return state.page == POSITION;
 }
 
 static int usb_page(void)
@@ -66,7 +87,7 @@ int lab_control(int index, LabControl *control)
 {
     if (index >= GO_HOME && index <= GO_DISPLAY) {
         *control = (LabControl){{30 + 188 * index, 397, 176, 54}, pages[index],
-                                (int)state.page == index};
+                                (int)state.page == index || (index == GO_HOME && lab_showing_gps())};
     } else if (index == SIDE_LEFT || index == SIDE_RIGHT) {
         int right = index == SIDE_RIGHT;
         LabRect bounds = {right ? 650 : 536, 276, 104, 63};
@@ -83,9 +104,17 @@ int lab_control(int index, LabControl *control)
         action = index - FIRST_PAGE_ACTION;
         switch (state.page) {
         case HOME:
+            if (action == 0)
+                *control = (LabControl){{46, 276, 175, 63}, "Voir la radio", -1};
+            else if (action == 1 && state.gps != LAB_GPS_OFF)
+                *control = (LabControl){{235, 276, 188, 63}, "Position GPS", -1};
+            else
+                return 0;
+            break;
+        case POSITION:
             if (action != 0)
                 return 0;
-            *control = (LabControl){{46, 276, 175, 63}, "Voir la radio", -1};
+            *control = (LabControl){{46, 276, 175, 63}, "Retour", -1};
             break;
         case RADIO:
             if (action >= 3)
@@ -133,7 +162,9 @@ enum LabAction lab_tap(int x, int y)
         else if (action == SIDE_RIGHT)
             state.volume += state.volume < 10;
         else if (state.page == HOME)
-            state.page = RADIO;
+            state.page = action == FIRST_PAGE_ACTION ? RADIO : POSITION;
+        else if (state.page == POSITION)
+            state.page = HOME;
         else if (state.page == RADIO)
             state.preset = action - FIRST_PAGE_ACTION;
         else if (state.page == MEDIA)
@@ -249,16 +280,74 @@ static void decorative_signal(void)
     disk(322, 252, 3, p->low);
 }
 
-static void action_button(LabControl control, enum Icon symbol)
+static void action_button(int index, LabControl control)
 {
     LabRect r = control.bounds;
-    int highlighted = control.selected == 1 || state.page == HOME || state.page == MEDIA;
+    int highlighted = control.selected == 1 || (state.page == HOME && index == FIRST_PAGE_ACTION) ||
+                      state.page == POSITION || state.page == MEDIA;
     Color ink = highlighted ? p->on_accent : p->ink;
 
     round_fill(r, 11, highlighted ? p->accent : p->raised);
     text(r.x + 16, r.y + 38, BUTTON, control.label, ink);
     if (state.page == HOME || state.page == MEDIA)
-        icon(symbol, r.x + r.width - 25, r.y + 31, ink);
+        icon(state.page == HOME ? RIGHT : state.playing ? PAUSE : PLAYER,
+             r.x + r.width - 25, r.y + 31, ink);
+}
+
+static void digits(char *dst, unsigned value, int width)
+{
+    while (width) {
+        dst[--width] = '0' + value % 10;
+        value /= 10;
+    }
+}
+
+static void coordinate(int x, int value, const char *directions)
+{
+    unsigned magnitude = value < 0 ? 0u - (unsigned)value : (unsigned)value;
+    char label[] = "000,0000 N";
+    digits(label, magnitude / 10000, 3);
+    digits(label + 4, magnitude % 10000, 4);
+    label[9] = directions[value < 0];
+    int skip = (magnitude < 1000000) + (magnitude < 100000);
+    text(x, 179, TITLE, label + skip, p->ink);
+}
+
+static const char *number(char *end, int value)
+{
+    unsigned magnitude = value < 0 ? 0u - (unsigned)value : (unsigned)value;
+    do {
+        *--end = '0' + magnitude % 10;
+        magnitude /= 10;
+    } while (magnitude);
+    if (value < 0)
+        *--end = '-';
+    return end;
+}
+
+static void position_panel(void)
+{
+    text(46, 128, CAPTION, "GPS SIMULÉ", p->accent);
+    if (state.gps != LAB_GPS_FIX) {
+        int error = state.gps == LAB_GPS_ERROR;
+        text(46, 192, TITLE, error ? "GPS indisponible" : "Recherche du signal", p->ink);
+        text(46, 229, BODY, error ? "Revenez à l'accueil et réessayez." :
+                                  "En attente d'une position simulée.", p->low);
+        return;
+    }
+    LabPosition fix = state.position;
+    char time[] = "00:00:00 UTC", satellites[] = "            satellites", altitude[] = "            m";
+    digits(time, fix.utc / 3600, 2);
+    digits(time + 3, fix.utc / 60 % 60, 2);
+    digits(time + 6, fix.utc % 60, 2);
+    text(365, 128, CAPTION, time, p->low);
+    coordinate(46, fix.latitude, "NS");
+    coordinate(267, fix.longitude, "EO");
+    text(46, 205, CAPTION, "LATITUDE", p->low);
+    text(267, 205, CAPTION, "LONGITUDE", p->low);
+    text(46, 249, BODY, number(satellites + 11, fix.satellites), p->ink);
+    text(267, 249, BODY, "Altitude", p->low);
+    text(351, 249, BODY, number(altitude + 11, fix.altitude), p->ink);
 }
 
 static void primary(void)
@@ -271,6 +360,9 @@ static void primary(void)
         text(46, 128, CAPTION, "ACCUEIL", p->accent);
         text(46, 192, DISPLAY, "Bienvenue", p->ink);
         text(47, 229, BODY, "Essayez la radio et les médias.", p->low);
+        break;
+    case POSITION:
+        position_panel();
         break;
     case RADIO:
         text(46, 128, CAPTION, "STATIONS MÉMORISÉES", p->accent);
@@ -301,7 +393,7 @@ static void primary(void)
         break;
     }
     for (int i = FIRST_PAGE_ACTION; lab_control(i, &control); i++)
-        action_button(control, state.page == HOME ? RIGHT : state.playing ? PAUSE : PLAYER);
+        action_button(i, control);
 }
 
 static void side_panel(void)

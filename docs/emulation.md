@@ -76,6 +76,7 @@ The synthetic board test needs no firmware. It verifies UART output, UART3 loopb
 | `--mic-tone` | Feed synthetic tones to both CE recording devices. Device 0 receives 1 kHz left and 500 Hz right. Device 1 receives a mix of 2 kHz and 250 Hz. The default input is silence. Neither mode opens the host microphone. |
 | `--gps-sim` | Send a [synthetic GPS fix](#synthetic-gps) every second to `COM4:`. The default input is silent. The host's location stays private. |
 | `--demo --display` | The original ULC launcher starts the lab dashboard from a synthetic eMMC. Build [the Windows CE app](development.md#build-the-windows-ce-app) first. |
+| `--demo --gps-sim --display` | Open **Position GPS** to see a new simulated fix each second. Requires the [optional CE GPS build](development.md#read-a-simulated-gps-in-windows-ce). |
 | `--demo --player private/SnurkPlayer.exe --usb build/media.img --display` | The dashboard launches a separate player from the eMMC. [Build the app and video stick](development.md#launch-the-player-from-the-dashboard) first. |
 | `--storage private/backup --display` | Rebuild a temporary four-partition disk from [unpacked folders](#boot-from-unpacked-storage). The guest can execute programs in those folders. |
 | `--disk private/emmc.img --display` | The guest sees a disposable overlay over an existing **raw whole-disk file**. Only a synthetic 4 GiB layout has been tested. |
@@ -128,6 +129,7 @@ make test-desktop IMAGE=private/NK.bin
 make test-boot IMAGE=private/NK.bin
 make test-usb IMAGE=private/NK.bin
 make test-aausb IMAGE=private/NK.bin
+make test-gps test-gps-ui IMAGE=private/NK.bin
 make test-storage IMAGE=private/NK.bin
 make test-audio IMAGE=private/NK.bin
 make test-mic IMAGE=private/NK.bin
@@ -140,6 +142,7 @@ make test-duplex IMAGE=private/NK.bin
 | `test-boot` | [Windows CE and web toolchains](development.md), Node.js, sfdisk, mtools | LG launcher starts the demo. Fourteen whole-screen captures match the WebAssembly reference across 13 taps. |
 | `test-usb` | Same as `test-boot` except sfdisk | Explorer opens **MD** on a temporary read-only USB image and launches `Lab.exe`. The same 14 frames match and **Quitter** returns to Explorer. |
 | [`test-aausb`](development.md#return-the-usb-port-to-windows-ce) | CE compiler and SDK, Android Auto checkout, sfdisk, mtools | The stream driver exchanges 513 bytes with a synthetic peer. CE reads another USB disk after the peer disconnects. |
+| [`test-gps` and `test-gps-ui`](development.md#read-a-simulated-gps-in-windows-ce) | CE compiler and SDK, minmea, sfdisk, mtools. Web build and Node.js for the screen check. | COM4 receives paired position updates at 1 Hz. The dashboard clears stale coordinates, reacquires a fix and reopens the port. |
 | `test-storage` | Windows CE toolchain, sfdisk, mtools | CE reads a distinct marker on each of four volumes, then creates, flushes, reopens and verifies a 4 KiB file on each. The base disk's full SHA-256 is unchanged after exit. |
 | `test-audio` | Windows CE toolchain, sfdisk, mtools | Nine half-second waveOut clips. The test checks every channel sign at 48 kHz, the pitch after rate changes, mono duplication and total duration. |
 | `test-mic` | Same as `test-audio` and the [Android Auto source checkout](development.md#check-android-auto-components) | The upstream audio thread plays a synthetic speech clip and captures 48 kHz mono through CE. The test checks the resulting 16 kHz blocks, timing, continuity, both input tones and 400 Hz output. |
@@ -169,7 +172,7 @@ In the tested image, the active `COM4:` device maps to `Drivers\BuiltIn\Serial4`
 
 `--gps-sim` enables an independent [test source](../rom/gps.c). It transmits a stationary position near the Eiffel Tower using [RMC and GGA](https://gpsd.gitlab.io/gpsd/NMEA.html) with the simulation indicators `S` and `8`. UTC starts at noon on 1 January 2026 and follows QEMU virtual time. Bytes are spaced by ten bits at 9600 baud. The model drops input outside 8N1 or a 3% baud tolerance. It discards guest transmissions.
 
-The port can overrun when an application closes it while the source keeps transmitting. Clear any prior line errors when opening the port. Treat new errors as a reason to discard partial data and resynchronize. The exact receiver protocol, startup and timing on a physical unit remain unknown.
+The port can overrun when an application closes it while the source keeps transmitting. Clear any prior line errors when opening the port. The [dashboard client](../platform/wince/gps.c) closes the port on a new line error. Leave the page and reopen it to try again. The exact receiver protocol, startup and timing on a physical unit remain unknown.
 
 ### Audio clocks and capture
 

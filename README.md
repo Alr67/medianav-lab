@@ -10,11 +10,13 @@ On Linux, use Make, Python 3.10+, Clang with the WebAssembly target and LLD (`wa
 make web
 ```
 
-Open `build/web/index.html` from your file manager. You can copy that one file to another computer. Choose **Voir la radio → FM 103,2**, then **Affichage → Jour**. Go back to **Radio** to check the selected station. Use **Quitter** and **Relancer la démo** to start over. Touch, mouse and keyboard work offline. The French demo simulates playback, stations and volume. It produces no sound.
+Open `build/web/index.html` from your file manager. You can copy that one file to another computer. Choose **Voir la radio → FM 103,2**, then **Affichage → Jour**. Go back to **Radio** to check the selected station. Choose **Accueil → Position GPS** for a fixed example near the Eiffel Tower. **Retour** returns home. Use **Quitter** and **Relancer la démo** to start over.
 
-![The French prototype running under Windows CE in QEMU, with a radio shortcut, volume buttons and four navigation tabs](docs/demo.png)
+Touch, mouse and keyboard work offline. The French demo simulates playback, stations, GPS and volume. It produces no sound and never requests your location.
 
-*An 800 × 480 QEMU capture of the lab application. The original LG home screen requires separate software.*
+![The offline dashboard with radio and GPS shortcuts, volume buttons and four navigation tabs](docs/demo.png)
+
+*The lab's 800 × 480 web interface. The original LG home screen requires separate software.*
 
 ## Run Windows CE
 
@@ -25,7 +27,7 @@ python3 rom/run.py inspect private/NK.bin
 python3 rom/run.py boot private/NK.bin --desktop --display
 ```
 
-Double-click **My Device** to open the file browser. A read-only USB image can appear as **MD**. With a trusted backup, you can [open the four Storage Card folders](docs/emulation.md#boot-from-unpacked-storage) on a disposable disk. With the [MIPS build](docs/development.md#build-the-windows-ce-app), you can run the dashboard from a temporary eMMC. To launch videos from **Médias** and return to the same screen when playback ends, follow the [USB playback guide](docs/development.md#launch-the-player-from-the-dashboard).
+Double-click **My Device** to open the file browser. A read-only USB image can appear as **MD**. With a trusted backup, you can [open the four Storage Card folders](docs/emulation.md#boot-from-unpacked-storage) on a disposable disk. With the [MIPS build](docs/development.md#build-the-windows-ce-app), you can run the dashboard from a temporary eMMC. To launch videos from **Médias** and return to the same screen when playback ends, follow the [USB playback guide](docs/development.md#launch-the-player-from-the-dashboard). The [optional GPS build](docs/development.md#read-a-simulated-gps-in-windows-ce) reads a new position every second through the guest's serial driver.
 
 The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts at the kernel entry point. The [media tests](docs/development.md#play-video-through-windows-ce) play synthetic clips through SnurkPlayer and measure stereo audio from the guest. The bootloader, factory application storage, vehicle electronics and physical speakers remain outside the verified path. This project has no installer for a car. Keep firmware, disk images and logs private.
 
@@ -37,6 +39,7 @@ The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts 
 | Check keyboard and touch in a browser | [Web adapter](platform/web) | [Playwright smoke test](docs/development.md#check-the-web-build) |
 | Check the MIPS executable without firmware | [Windows CE adapter](platform/wince/main.c) | [PocketHLE comparison](docs/development.md#compare-the-mips-and-web-builds) |
 | Model a peripheral | [Machine and device map](docs/emulation.md#what-the-machine-models) | `make test-rom` with the custom QEMU build |
+| Check GPS data and signal loss | [minmea and serial setup](docs/development.md#read-a-simulated-gps-in-windows-ce) | `make test-nmea` without firmware, then `make test-gps test-gps-ui IMAGE=private/NK.bin` in CE |
 | Check playback and USB removal | [SnurkPlayer tests](docs/development.md#play-video-through-windows-ce) | `make test-media` with the lab toolchains, an external player and a kernel |
 | Test USB without a ROM | [Android Auto component setup](docs/development.md#check-android-auto-components) | [`make test-ehci`](docs/development.md#exercise-usb-on-mips-without-a-rom) runs the USB host against a simulated accessory in QEMU |
 | Check USB recovery in CE | [Stream driver test](docs/development.md#return-the-usb-port-to-windows-ce) | `make test-aausb IMAGE=private/NK.bin` checks that CE reads a new stick after disconnect |

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Send distinct square waves to the primary CE playback device. */
-#include "include/windows.h"
+#include <windows.h>
 
 static short samples[48000];
 

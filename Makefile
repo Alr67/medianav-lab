@@ -6,16 +6,18 @@ RETRO ?= build/clang-retro-core-linux-x86_64
 WINCE_SDK ?= build/wince-sdk
 POCKETHLE ?= pockethle
 AA ?= build/medianav-android-auto
+MINMEA ?= build/minmea
 QEMU ?= build/qemu/qemu-system-mipsel
 
 APP := app/lab.c app/raster.c
 HEADERS := app/lab.h app/raster.h third_party/font/glyphs.inc
 CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp
-EXPORTS := lab_reset lab_set_player lab_tap lab_volume web_pixels web_control
+EXPORTS := lab_reset lab_set_player lab_tap lab_volume lab_showing_gps web_gps web_pixels web_control
 
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \
-        test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl
+        test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl \
+        wince-gps test-gps test-gps-ui test-nmea
 test: build/ui-test
 	./build/ui-test
 	$(PYTHON) -B -m unittest discover -s rom -v
@@ -44,29 +46,45 @@ test-web: web
 	$(PYTHON) tests/ui_web.py build/web/index.html build/screenshots $(if $(CHROMIUM),--browser "$(CHROMIUM)")
 
 wince: build/medianav.exe
+wince-gps: build/medianav-gps.exe
 
 build/libcoredll.a: $(WINCE_SDK)/defs/coredll.def
 build/libwave.a: tests/wave.def
-build/libdriver.a: tests/driver.def
+build/libdriver.a: platform/wince/coredll-extra.def
 
 build/libcoredll.a build/libwave.a build/libdriver.a: | build
 	"$(RETRO)/bin/llvm-dlltool" -m r4000 -d $< -l $@
 
 CE_CC = "$(RETRO)/bin/clang" -target mipsel-pc-wince6.0-gnu -march=mips2 \
-        $(CFLAGS_LAB) -ffreestanding -fno-builtin -nostdlib -fuse-ld=lld
+        $(CFLAGS_LAB) -Iplatform/wince/include -ffreestanding -fno-builtin -nostdlib -fuse-ld=lld
 
-build/medianav.exe: $(APP) $(HEADERS) platform/wince/main.c
+NMEA := gps/stream.c gps/stream.h app/lab.h $(MINMEA)/minmea.c $(MINMEA)/minmea.h
+GPS := $(NMEA) platform/wince/gps.c platform/wince/gps.h $(wildcard platform/wince/include/*.h) build/libdriver.a
+
+build/nmea-test: $(NMEA) tests/nmea.c Makefile | build
+	$(CC) $(CFLAGS_LAB) -D_DEFAULT_SOURCE -Igps -I$(MINMEA) $(filter %.c,$^) -o $@
+
+test-nmea: build/nmea-test
+	./build/nmea-test
+
+build/gps-check.exe: tests/gps_wince.c $(GPS)
+build/medianav-gps.exe: $(GPS)
+build/medianav-gps.exe: CFLAGS_LAB += -DLAB_GPS
+build/gps-check.exe build/medianav-gps.exe: CFLAGS_LAB += -Igps -I$(MINMEA) -Iplatform/wince -ffunction-sections -fdata-sections
+build/gps-check.exe build/medianav-gps.exe: CE_LDFLAGS += -Wl,--gc-sections
+
+build/medianav.exe build/medianav-gps.exe: $(APP) $(HEADERS) platform/wince/main.c
 build/storage-check.exe: tests/storage_wince.c
-build/audio-check.exe: tests/audio_wince.c tests/include/windows.h build/libwave.a
-build/duplex-check.exe: tests/duplex_wince.c tests/include/windows.h build/libwave.a
-build/mic-check.exe: tests/mic_wince.c tests/include/windows.h tests/include/string.h \
-                     tests/include/stdio.h tests/include/stdlib.h build/libwave.a \
+build/audio-check.exe: tests/audio_wince.c platform/wince/include/windows.h build/libwave.a
+build/duplex-check.exe: tests/duplex_wince.c platform/wince/include/windows.h build/libwave.a
+build/mic-check.exe: tests/mic_wince.c platform/wince/include/windows.h platform/wince/include/string.h \
+                     tests/include/stdio.h platform/wince/include/stdlib.h build/libwave.a \
                      $(AA)/core/aa.h $(AA)/platform/windows/win.h $(AA)/platform/windows/audio.c \
                      $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h
 build/mic-check.exe: CFLAGS_LAB += -Itests/include -I$(AA)/core -I$(AA)/platform/windows
 
 build/aausb-check.exe build/aau.dll: CFLAGS_LAB += -Itests/include -I$(AA)/platform/ehci -isystem $(AA)/platform/wince
-build/aausb-check.exe build/aau.dll: tests/include/windows.h tests/include/string.h tests/include/winioctl.h \
+build/aausb-check.exe build/aau.dll: platform/wince/include/windows.h platform/wince/include/string.h tests/include/winioctl.h \
                                     $(AA)/platform/ehci/ehci.h $(AA)/platform/wince/aausb.h build/libdriver.a
 build/aausb-check.exe: tests/aausb_wince.c
 # LLD places DWORD export tables after the NUL-terminated DLL name. Keep its size a multiple of four.
@@ -74,9 +92,9 @@ build/aau.dll: tests/sync_wince.c tests/include/pkfuncs.h tests/include/stdio.h 
                $(AA)/platform/wince/aausb.c $(AA)/platform/wince/aausb.def $(AA)/platform/ehci/ehci.c build/libcoredll.a
 	$(CE_CC) -shared -D__asm=lab_mips_sync $(filter %.c %.def %.a,$^) -Wl,-e,DllMain,--no-insert-timestamp -o $@
 
-build/medianav.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
-build/duplex-check.exe build/aausb-check.exe: build/libcoredll.a Makefile
-	$(CE_CC) $(filter %.c %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp -o $@
+build/medianav.exe build/medianav-gps.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
+build/duplex-check.exe build/aausb-check.exe build/gps-check.exe: build/libcoredll.a Makefile
+	$(CE_CC) $(filter %.c %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp $(CE_LDFLAGS) -o $@
 
 test-wince: wince web
 	node tests/compare.mjs "$(POCKETHLE)"
@@ -106,6 +124,10 @@ test-aausb: build/aausb-check.exe build/aau.dll
 test-boot test-usb: wince web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/boot.py "$(QEMU)" "$(IMAGE)" $(if $(filter test-usb,$@),--usb)
+
+test-gps-ui: wince-gps web
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/boot.py "$(QEMU)" "$(IMAGE)" --gps
 
 # Keep the moving noise above the player's controls to test pause and resume.
 BARS = videotestsrc num-buffers=120 pattern=smpte ! \
@@ -148,8 +170,9 @@ test-storage: build/storage-check.exe
 test-audio: build/audio-check.exe
 test-mic: build/mic-check.exe
 test-duplex: build/duplex-check.exe
+test-gps: build/gps-check.exe
 
-test-storage test-audio test-mic test-duplex:
+test-storage test-audio test-mic test-duplex test-gps:
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" "$(@:test-%=%)"
 

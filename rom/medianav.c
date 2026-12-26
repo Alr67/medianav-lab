@@ -57,6 +57,7 @@ struct Lab {
     MemoryRegion io, media;
     bool stopped;
     MediaNavUart *uart3;
+    MediaNavGps *gps;
     uint32_t uart[3][11], enable[3], scratch[2], counter;
     Counter rtc, toy;
     uint32_t clocks[3], psc[4][9];
@@ -665,9 +666,8 @@ static void lab_init(MachineState *ms)
     lcd_refresh(s);
     s->touch = medianav_touch_init(qemu_allocate_irq(touch_irq, s, 0));
     s->uart3 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 27));
-    if (s->gps_sim) {
-        medianav_gps_init(s->uart3);
-    }
+    s->gps = medianav_gps_init(s->uart3);
+    medianav_gps_enable(s->gps, s->gps_sim);
     init_usb(s);
     qemu_register_reset(handoff, s);
     if (ms->ram_size != RAM_SIZE || !ms->kernel_filename) {
@@ -714,9 +714,8 @@ static bool get_gps_sim(Object *obj, Error **errp)
 static void set_gps_sim(Object *obj, bool value, Error **errp)
 {
     Lab *s = MEDIANAV_MACHINE(obj);
-    if (s->uart3) {
-        error_setg(errp, "Set gps-sim before machine initialization");
-        return;
+    if (s->gps && s->gps_sim != value) {
+        medianav_gps_enable(s->gps, value);
     }
     s->gps_sim = value;
 }

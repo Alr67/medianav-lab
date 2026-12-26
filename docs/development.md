@@ -16,7 +16,7 @@ Look for `OK` in the Python report and a successful Make exit. The temporary eMM
 
 ## Check the web build
 
-Use Clang with WebAssembly support and LLD. `make web` produces a self-contained `build/web/index.html`. The optional smoke test needs Playwright and Chromium. It loads a copy of the page with networking disabled, checks French controls, keyboard focus, touch, exit and restart, and writes four screenshots to `build/screenshots/`.
+Use Clang with WebAssembly support and LLD. `make web` produces a self-contained `build/web/index.html`. The optional smoke test needs Playwright and Chromium. It loads a copy of the page with networking disabled, checks French controls, keyboard focus, touch, exit and restart, and writes five screenshots to `build/screenshots/`.
 
 ```sh
 make web
@@ -56,6 +56,40 @@ make test-wince POCKETHLE="$PWD/build/pocket/target/release/pockethle"
 ```
 
 Expect `Matched 14 RGB565 frames`. [The test](../tests/compare.mjs) compares the initial screen and 13 taps pixel by pixel. It checks window and drawing resource cleanup with both **Quitter** and Escape. PocketHLE runs the executable against emulated APIs. For the actual CE kernel, use the [system tests](emulation.md#verify-the-guest).
+
+## Read a simulated GPS in Windows CE
+
+The web demo shows a static example. For a live serial test, build the optional CE dashboard with [minmea](https://github.com/kosma/minmea) in a separate checkout. The default `make wince` and `make web` builds need no parser.
+
+```sh
+git clone https://github.com/kosma/minmea.git build/minmea
+git -C build/minmea checkout c43c9e7c5ed788122a9d8a5445679e1594f8a030
+make test-nmea
+```
+
+With a native C11 compiler on Linux, expect `PASS: paired GPS sentences, checksums, bounds, rejection and resynchronization`. Set `MINMEA` to use an existing checkout. The lab selects the [MIT option](https://github.com/kosma/minmea/blob/c43c9e7c5ed788122a9d8a5445679e1594f8a030/LICENSE.grants). Include the upstream [copyright and license](https://github.com/kosma/minmea/blob/c43c9e7c5ed788122a9d8a5445679e1594f8a030/LICENSE.MIT) if distributing a linked executable.
+
+With the [CE compiler and SDK](#build-the-windows-ce-app), [updated QEMU build and private kernel](emulation.md), `sfdisk` and mtools, run the following. The graphical command needs SDL support.
+
+```sh
+make wince-gps
+make test-gps IMAGE=private/NK.bin
+python3 rom/run.py boot private/NK.bin --demo --gps-sim --display
+```
+
+Choose **Position GPS**. The first valid pair shows **48,8584 N**, **2,2945 E**, eight satellites and 35 m altitude. Check that the UTC clock advances. **Retour** releases the port. The signal comes from a [simulated receiver](emulation.md#synthetic-gps). There is no map or route guidance in this view.
+
+![The CE dashboard displaying the synthetic position and UTC time in QEMU](gps.png)
+
+The runner selects `build/medianav-gps.exe` when `--demo` and `--gps-sim` are both present. The [CE client](../platform/wince/gps.c) opens `COM4:` exclusively while the page is visible and polls without blocking. The [decoder](../gps/stream.c) expects this simulator's RMC and GGA formats, matching times and coordinates, an active RMC status and GGA quality 8. Input is bounded to 82 bytes per sentence and checksums are required. CE uses the raw UTC fields. The build drops minmea's Unix time conversion.
+
+The [guest check](../tests/gps_wince.c) verifies three fixes one second apart, closes the port and repeats. For the touchscreen test, also install the web build tools and Node.js.
+
+```sh
+make test-gps-ui IMAGE=private/NK.bin
+```
+
+The [test](../tests/boot.py) starts without a signal, enables the source through QEMU's test monitor and compares the screen with WebAssembly frames. It switches the signal off and waits for the dashboard to clear the old coordinates after 2.5 seconds. It then verifies recovery, return and reopening. The runner keeps the monitor disabled outside tests.
 
 ## Play video through Windows CE
 

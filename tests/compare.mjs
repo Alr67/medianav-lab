@@ -46,6 +46,20 @@ if (process.argv[2] === "--reference") {
   }))));
   process.exit(0);
 }
+if (process.argv[2] === "--gps") {
+  lab.lab_reset();
+  lab.web_gps(1, 0); // LAB_GPS_WAITING
+  const home = screenDigest(frame());
+  const waiting = screenDigest(nextFrame([310, 305]));
+  assert.equal(lab.lab_showing_gps(), 1);
+  const fixes = Array.from({ length: 60 }, (_, second) => {
+    lab.web_gps(2, 43200 + second); // The first minute of QEMU's simulated clock.
+    return screenDigest(frame());
+  });
+  assert.equal(new Set(fixes).size, fixes.length);
+  console.log(JSON.stringify({ home, waiting, fixes }));
+  process.exit(0);
+}
 if (process.argv[2] === "--media") {
   lab.lab_reset();
   lab.lab_set_player(1); // LAB_USB_READY

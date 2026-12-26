@@ -152,6 +152,38 @@ def exercise_demo(vm, directory):
             wait_ticks(vm, 103)
 
 
+def exercise_gps(qemu, image, directory):
+    screens = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--gps"]))
+    kernel = directory / "nk.raw"
+    kernel.write_bytes(load_kernel(image))
+    disk = make_demo(directory, Path("build/medianav-gps.exe"))
+    command = board_command(qemu, kernel, disk, False)
+    fixes = screens["fixes"]
+    with qmp_guest(command, directory, None) as vm:
+        def signal(enabled):
+            rpc(vm, "qom-set", path="/machine", property="gps-sim", value=enabled)
+
+        expect_screen(vm, directory, "GPS dashboard", screens["home"], timeout=30)
+        tap(vm, 310, 305)
+        wait_ticks(vm, 1600)
+        expect_screen(vm, directory, "waiting without a signal", screens["waiting"])
+        signal(True)
+        first = expect_screen(vm, directory, "simulated position", *fixes[:-3])
+        second = fixes.index(first)
+        expect_screen(vm, directory, "next UTC second", fixes[second + 1])
+        signal(False)
+        expect_screen(vm, directory, "position cleared on signal loss", screens["waiting"], timeout=10)
+        signal(True)
+        resumed = expect_screen(vm, directory, "reacquired position", *fixes[second + 2:-1])
+        tap(vm, 112, 305)
+        expect_screen(vm, directory, "home after closing COM4", screens["home"])
+        wait_ticks(vm, 1600)
+        tap(vm, 310, 305)
+        expect_screen(vm, directory, "fresh fix after reopening", *fixes[fixes.index(resumed) + 1:])
+        tap(vm, 112, 305)
+        expect_screen(vm, directory, "home", screens["home"])
+
+
 def make_stick(directory):
     stick = directory / "stick.img"
     subprocess.run(["mformat", "-i", str(stick), "-C", "-T", "131072", "-F", "::"], check=True)
@@ -192,9 +224,12 @@ def qmp_guest(command, directory, log):
                 vm.wait(timeout=5)
 
 
-def main(qemu, image, desktop, usb):
+def main(qemu, image, desktop, usb, gps=False):
     with tempfile.TemporaryDirectory(dir="build") as tmp:
         directory = Path(tmp).resolve()
+        if gps:
+            exercise_gps(qemu, image, directory)
+            return
         stick = None
         if usb:
             stick = make_stick(directory)
@@ -221,5 +256,6 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--desktop", action="store_true")
     mode.add_argument("--usb", action="store_true")
+    mode.add_argument("--gps", action="store_true")
     options = parser.parse_args()
-    main(options.qemu, options.image, options.desktop, options.usb)
+    main(options.qemu, options.image, options.desktop, options.usb, options.gps)

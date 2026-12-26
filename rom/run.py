@@ -115,7 +115,8 @@ def boot(args) -> int:
         kernel.write_bytes(data)
         disk = args.disk
         if args.demo:
-            disk = make_demo(Path(scratch), player=args.player)
+            program = build / "medianav-gps.exe" if args.gps_sim else None
+            disk = make_demo(Path(scratch), program, player=args.player)
         elif args.storage:
             disk = emmc.from_folders(Path(scratch), args.storage)
             sys.stdout.flush()
@@ -162,7 +163,7 @@ def main(argv=None) -> int:
     sub.add_argument("image", type=Path, metavar="IMAGE", help="B000FF image (nk.bin)")
     storage = sub.add_mutually_exclusive_group()
     storage.add_argument("--demo", action="store_true",
-                         help="use a temporary eMMC that holds build/medianav.exe")
+                         help="use a temporary eMMC with the dashboard (make wince-gps for --gps-sim)")
     storage.add_argument("--storage", type=Path, metavar="DIR",
                          help="build a temporary eMMC from trusted Storage Card folders, discard guest writes")
     storage.add_argument("--disk", type=Path, metavar="PATH",
@@ -178,7 +179,7 @@ def main(argv=None) -> int:
     sub.add_argument("--mic-tone", action="store_true",
                      help="feed synthetic tones to CE capture (default silence, no host microphone)")
     sub.add_argument("--gps-sim", action="store_true",
-                     help="send a synthetic GPS position to COM4: (default silent, no host location)")
+                     help="send a synthetic fix to COM4: and select the GPS build with --demo")
     sub.add_argument("--seconds", type=time_limit, metavar="N",
                      help="stop QEMU after this many seconds (exit status 124)")
     sub.add_argument("--qemu", type=Path, metavar="PATH", default=ROOT / "build/qemu/qemu-system-mipsel",

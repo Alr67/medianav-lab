@@ -2,6 +2,9 @@
 #include <stddef.h>
 
 #include "lab.h"
+#ifdef LAB_GPS
+#include "gps.h"
+#endif
 
 /* The WinCE MIPS ABI declarations for the coredll imports used here. */
 typedef void *Handle;
@@ -92,6 +95,51 @@ static const wchar_t player[] = L"\\Storage Card\\System\\SnurkPlayer.exe";
 static Handle window, memory_dc, child;
 static unsigned short *pixels;
 
+#ifdef LAB_GPS
+IMPORT unsigned GetTickCount(void);
+enum { GPS_TIMER = 2 };
+static unsigned last_fix;
+static int receiving;
+
+static void stop_gps(Handle hwnd)
+{
+    KillTimer(hwnd, GPS_TIMER);
+    gps_close();
+    receiving = 0;
+}
+
+static void show_gps(Handle hwnd)
+{
+    if (!gps_open() || !SetTimer(hwnd, GPS_TIMER, 100, NULL)) {
+        gps_close();
+        lab_set_gps(LAB_GPS_ERROR, NULL);
+        return;
+    }
+    lab_set_gps(LAB_GPS_WAITING, NULL);
+}
+
+static int poll_gps(Handle hwnd)
+{
+    LabPosition position;
+    int result = gps_read(&position);
+    unsigned now = GetTickCount();
+    if (result < 0) {
+        stop_gps(hwnd);
+        lab_set_gps(LAB_GPS_ERROR, NULL);
+    } else if (result) {
+        receiving = 1;
+        last_fix = now;
+        lab_set_gps(LAB_GPS_FIX, &position);
+    } else if (receiving && now - last_fix >= 2500) {
+        receiving = 0;
+        lab_set_gps(LAB_GPS_WAITING, NULL);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 static int is_file(const wchar_t *path)
 {
     unsigned attributes = GetFileAttributesW(path);
@@ -137,6 +185,9 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         int x = (short)(unsigned long)lparam;
         int y = (short)((unsigned long)lparam >> 16);
         if ((unsigned)x < WIDTH && (unsigned)y < HEIGHT) {
+#ifdef LAB_GPS
+            int previous = lab_showing_gps();
+#endif
             enum LabAction action = lab_tap(x, y);
             if (action == LAB_QUIT) {
                 DestroyWindow(hwnd);
@@ -144,12 +195,24 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
             }
             if (!child && (action == LAB_PLAY_AVI || action == LAB_PLAY_MKV))
                 lab_set_player(play(hwnd, action));
+#ifdef LAB_GPS
+            if (previous && !lab_showing_gps())
+                stop_gps(hwnd);
+            if (!previous && lab_showing_gps())
+                show_gps(hwnd);
+#endif
             lab_draw(pixels);
             InvalidateRect(hwnd, NULL, 0);
         }
         return 0;
     }
     case WM_TIMER:
+#ifdef LAB_GPS
+        if (wparam == GPS_TIMER && lab_showing_gps() && poll_gps(hwnd)) {
+            lab_draw(pixels);
+            InvalidateRect(hwnd, NULL, 0);
+        }
+#endif
         if (wparam == PLAYER_TIMER && child) {
             unsigned status;
             if (!GetExitCodeProcess(child, &status))
@@ -173,6 +236,9 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+#ifdef LAB_GPS
+        stop_gps(hwnd);
+#endif
         if (child) {
             KillTimer(hwnd, PLAYER_TIMER);
             CloseHandle(child);
@@ -213,6 +279,9 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
         goto cleanup;
     pixels = bits;
     lab_reset();
+#ifdef LAB_GPS
+    lab_set_gps(LAB_GPS_WAITING, NULL);
+#endif
     if (is_file(player))
         lab_set_player(LAB_USB_READY);
     lab_draw(pixels);

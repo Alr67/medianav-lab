@@ -6,6 +6,13 @@ _Static_assert(sizeof(LabControl) == 24, "JavaScript reads six 32-bit fields");
 static unsigned short frame[LAB_WIDTH * LAB_HEIGHT];
 static LabControl control;
 
+void web_gps(int status, int utc)
+{
+    /* Offline preview of the same stationary location as the QEMU fixture. */
+    LabPosition sample = {488584, 22945, 8, 35, utc};
+    lab_set_gps(status, &sample);
+}
+
 const unsigned short *web_pixels(void)
 {
     lab_draw(frame);

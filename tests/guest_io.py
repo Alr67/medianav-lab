@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Boot CE with a synthetic eMMC and check storage, PCM playback, capture or duplex."""
+"""Boot CE with a synthetic eMMC and check storage, serial GPS or audio."""
 
 import hashlib
 import os
@@ -141,9 +141,10 @@ def main(qemu, image, mode):
             before = sha256(disk)
         else:
             disk = make_demo(directory, program)
-            audio = "wav,path=" + str(sound).replace(",", ",,")
+            if mode != "gps":
+                audio = "wav,path=" + str(sound).replace(",", ",,")
         command = board_command(qemu, kernel, disk, False, audio=audio,
-                                mic_tone=mode in ("mic", "duplex"))
+                                mic_tone=mode in ("mic", "duplex"), gps_sim=mode == "gps")
         if mode == "duplex":
             # QEMU discards device 1 playback unless this chardev exists.
             path = str(playback).replace(",", ",,")
@@ -162,7 +163,9 @@ def main(qemu, image, mode):
                 if vm.poll() is None:
                     vm.kill()
                     vm.wait(timeout=5)
-        if mode == "audio":
+        if mode == "gps":
+            print("PASS: CE COM4 at 9600 baud, three simulated GPS fixes at 1 Hz before and after reopening")
+        elif mode == "audio":
             check_tones(sound)
             print("PASS: CE waveOut at nine rates from 8 to 48 kHz, mono and stereo to 48 kHz WAV")
         elif mode == "mic":
@@ -179,6 +182,6 @@ def main(qemu, image, mode):
 
 if __name__ == "__main__":
     install_exit_handlers()
-    if len(sys.argv) != 4 or sys.argv[3] not in ("storage", "audio", "mic", "duplex"):
-        sys.exit(f"Usage: {sys.argv[0]} path/to/qemu-system-mipsel path/to/nk.bin storage|audio|mic|duplex")
+    if len(sys.argv) != 4 or sys.argv[3] not in ("storage", "audio", "mic", "duplex", "gps"):
+        sys.exit(f"Usage: {sys.argv[0]} path/to/qemu-system-mipsel path/to/nk.bin storage|audio|mic|duplex|gps")
     main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

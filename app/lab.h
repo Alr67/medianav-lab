@@ -5,6 +5,12 @@
 enum { LAB_WIDTH = 800, LAB_HEIGHT = 480 };
 enum LabPlayer { LAB_SIMULATED, LAB_USB_READY, LAB_USB_MISSING, LAB_PLAYER_ERROR };
 enum LabAction { LAB_NONE, LAB_QUIT, LAB_PLAY_AVI, LAB_PLAY_MKV };
+enum LabGps { LAB_GPS_OFF, LAB_GPS_WAITING, LAB_GPS_FIX, LAB_GPS_ERROR };
+
+typedef struct {
+    int latitude, longitude; /* Signed degrees times 10,000. */
+    int satellites, altitude, utc; /* Metres and seconds since midnight UTC. */
+} LabPosition;
 
 typedef struct {
     int x, y, width, height;
@@ -18,6 +24,8 @@ typedef struct {
 
 void lab_reset(void);
 void lab_set_player(enum LabPlayer player);
+void lab_set_gps(enum LabGps status, const LabPosition *position);
+int lab_showing_gps(void);
 enum LabAction lab_tap(int x, int y);
 void lab_draw(unsigned short *pixels);
 int lab_volume(void);
