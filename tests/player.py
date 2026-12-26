@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from boot import button, capture, exercise_desktop, expect_screen, guest, make_stick, release
+from boot import capture, exercise_desktop, expect_screen, guest, make_stick, tap, wait_ticks
 from run import install_exit_handlers, regular_file
 from guest_io import pcm, sha256
 
@@ -55,12 +55,6 @@ def expect_motion(vm, directory):
                lambda frame: len(set(noise(frame))) > 8 and noise(frame) != noise(first))
 
 
-def tap(vm, x, y):
-    button(vm, (x, y))
-    time.sleep(0.10)
-    release(vm)
-
-
 def exercise_player(vm, directory, *, close=True):
     def icon(frame):
         return pixel(frame, 386, 435), pixel(frame, 400, 435)
@@ -71,7 +65,7 @@ def exercise_player(vm, directory, *, close=True):
     tap(vm, 400, 435)
     paused = wait_frame(vm, directory, "paused", lambda frame: icon(frame) == (SUN, INK))
     for _ in range(4):  # four 125 ms frame intervals
-        time.sleep(0.125)
+        wait_ticks(vm, 128)
         if capture(vm, directory) != paused:
             raise RuntimeError("The paused screen changed")
     tap(vm, 400, 435)

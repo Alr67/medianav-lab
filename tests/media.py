@@ -11,9 +11,9 @@ import sys
 import tempfile
 import time
 
-from boot import capture, expect_screen, guest, rpc
+from boot import capture, expect_screen, guest, rpc, tap
 from guest_io import sha256
-from player import bars, check_audio, exercise_player, expect_motion, noise, tap
+from player import bars, check_audio, exercise_player, expect_motion, noise
 from run import install_exit_handlers, regular_file
 
 ATTACHED = b"[ULC_Launcher] USER_MSG wParam 4, lParam 1"

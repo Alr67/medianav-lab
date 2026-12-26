@@ -48,6 +48,27 @@ def release(vm):
     ])
 
 
+def wait_ticks(vm, ticks):
+    # This CE image runs the Au13xx RTC at 1024 Hz, including guest idle time.
+    def rtc():
+        value = rpc(vm, "human-monitor-command", **{"command-line": "xp /1wx 0x10900058"})
+        return int(value.split()[-1], 16)
+
+    start = rtc()
+    deadline = time.monotonic() + 5
+    while (rtc() - start) & 0xFFFFFFFF < ticks:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Guest RTC did not advance enough")
+        time.sleep(0.01)
+
+
+def tap(vm, x, y):
+    button(vm, (x, y))
+    wait_ticks(vm, 103)  # The CE driver needs about 50 ticks to accept a press.
+    release(vm)
+    wait_ticks(vm, 24)  # Let CE sample the release before the next press.
+
+
 def capture(vm, directory):
     screen = directory / "frame.ppm"
     rpc(vm, "screendump", filename=str(screen))
@@ -67,10 +88,7 @@ def expect_screen(vm, directory, label, *expected, timeout=5):
 
 def double_click(vm, point):
     for _ in range(2):
-        button(vm, point)
-        time.sleep(0.065)
-        release(vm)
-        time.sleep(0.07)
+        tap(vm, *point)
 
 
 def exercise_desktop(vm, directory, usb_folder=None):
@@ -81,11 +99,9 @@ def exercise_desktop(vm, directory, usb_folder=None):
     # Explorer can reset the selection once during USB discovery. Only repeat
     # a single tap on the unchanged desktop, outside the double-click window.
     for attempt in range(2):
-        button(vm, (37, 93))
-        time.sleep(0.06)
-        release(vm)
+        tap(vm, 37, 93)
         if not attempt:
-            time.sleep(0.6)
+            wait_ticks(vm, 615)
             if hashlib.sha256(capture(vm, directory)).hexdigest() == desktop:
                 continue
         expect_screen(vm, directory, "Recycle Bin selection", selected)
@@ -104,7 +120,7 @@ def exercise_desktop(vm, directory, usb_folder=None):
     double_click(vm, layouts[folder])
     expect_screen(vm, directory, "USB folder", usb_folder)
     # Explorer paints the folder before it accepts a double-click on its files.
-    time.sleep(0.20)
+    wait_ticks(vm, 205)
     double_click(vm, (32, 70))
 
 
@@ -118,7 +134,7 @@ def exercise_demo(vm, directory):
                       frame["sha256"], timeout=5 if tap else 30)
         if tap:
             release(vm)
-            time.sleep(0.10)
+            wait_ticks(vm, 103)
 
 
 def make_stick(directory):
@@ -164,9 +180,7 @@ def main(qemu, image, desktop, usb):
                                  "4d96febb577c86b7acb7367c7af2ba0bccf82628e43d9df633b8fc58230bc7c6")
             exercise_demo(vm, directory)
             if usb:
-                button(vm, (714, 46))
-                time.sleep(0.10)
-                release(vm)
+                tap(vm, 714, 46)
                 expect_screen(vm, directory, "return to Explorer",
                               "e997c2b897b7e2e043dd7e2ecb8422135f368ff6e335683785323b2c2c707cd5")
 
