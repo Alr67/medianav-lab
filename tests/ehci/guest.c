@@ -64,14 +64,8 @@ static void hex(const char *label, uint32_t value)
     uart("\n");
 }
 
-static int unplug_on_wait;
-
 static void delay_ms(unsigned ms)
 {
-    if (unplug_on_wait) {
-        unplug_on_wait = 0;
-        uart("unplug now\n");
-    }
     /* With QEMU icount shift=1, 500,000 instructions advance about 1 ms. */
     while (ms--) {
         unsigned count = 250000;
@@ -165,10 +159,7 @@ void guest_main(void)
                   echo(&host, 1024, 1024) && echo(&host, EHCI_BULK_MAX, EHCI_BULK_MAX) &&
                   echo(&host, 0, 64);
         if (echo_ok) {
-            /* Ask for unplug on the first poll after submitting a new read. */
-            unplug_on_wait = 1;
-            echo_ok = ehci_bulk(&host, 1, input, sizeof(input), 1000) == EHCI_GONE &&
-                      !unplug_on_wait;
+            echo_ok = ehci_bulk(&host, 1, input, sizeof(input), 1000) == EHCI_GONE;
         }
     }
     ehci_halt(&host);

@@ -126,6 +126,7 @@ Run the desired checks from the repository root. The desktop and USB screenshot 
 make test-desktop IMAGE=private/NK.bin
 make test-boot IMAGE=private/NK.bin
 make test-usb IMAGE=private/NK.bin
+make test-aausb IMAGE=private/NK.bin
 make test-storage IMAGE=private/NK.bin
 make test-audio IMAGE=private/NK.bin
 make test-mic IMAGE=private/NK.bin
@@ -137,6 +138,7 @@ make test-duplex IMAGE=private/NK.bin
 | `test-desktop` | None beyond Python and the emulator | Desktop, icon selection and a double-click into **My Device** on a diskless guest |
 | `test-boot` | [Windows CE and web toolchains](development.md), Node.js, sfdisk, mtools | LG launcher starts the demo. Fourteen whole-screen captures match the WebAssembly reference across 13 taps. |
 | `test-usb` | Same as `test-boot` except sfdisk | Explorer opens **MD** on a temporary read-only USB image and launches `Lab.exe`. The same 14 frames match and **Quitter** returns to Explorer. |
+| [`test-aausb`](development.md#return-the-usb-port-to-windows-ce) | CE compiler and SDK, Android Auto checkout, sfdisk, mtools | The stream driver exchanges 513 bytes with a synthetic peer. CE reads another USB disk after the peer disconnects. |
 | `test-storage` | Windows CE toolchain, sfdisk, mtools | CE reads a distinct marker on each of four volumes, then creates, flushes, reopens and verifies a 4 KiB file on each. The base disk's full SHA-256 is unchanged after exit. |
 | `test-audio` | Windows CE toolchain, sfdisk, mtools | Nine half-second waveOut clips. The test checks every channel sign at 48 kHz, the pitch after rate changes, mono duplication and total duration. |
 | `test-mic` | Same as `test-audio` and the [Android Auto source checkout](development.md#check-android-auto-components) | The upstream audio thread plays a synthetic speech clip and captures 48 kHz mono through CE. The test checks the resulting 16 kHz blocks, timing, continuity, both input tones and 400 Hz output. |
@@ -156,7 +158,7 @@ The [board](../rom/medianav.c) hands control directly to the kernel. The firmwar
 | [Touch](../rom/touch.c) | PSC3 at `0x10a03000`, 12-bit samples consistent with a [MAX11803](https://www.analog.com/en/products/max11803.html), interrupt 67 | Empirical single-pointer calibration for this image. GPIO 35 is held high. |
 | [Storage](../rom/storage.c) | SD0 at `0x10600000`, [DMA](../rom/dma.c) channels at `0x14002000`, controller at `0x14003000` | Observed descriptor formats and order, 512-byte blocks, transfers up to 16 KiB per descriptor |
 | [Audio](../rom/dma.c) | PSC2 at `0x10a0201c` and PSC0 at `0x10a0001c` each transfer two S16LE slots per frame over DMA, interrupt 75. | Up to 4 KiB per descriptor. Synthetic input only. No analogue codec or vehicle amplifier. |
-| USB | EHCI at `0x14020000`, OHCI at `0x14020400` and `0x14020800`, configuration at `0x14021000` | CE reads USB storage. The [MIPS test](development.md#exercise-usb-on-mips-without-a-rom) adds an optional synthetic AOA peer. Device mode reports no cable. No phone or host USB passthrough. |
+| USB | EHCI at `0x14020000`, OHCI at `0x14020400` and `0x14020800`, configuration at `0x14021000` | CE reads USB storage. The [MIPS](development.md#exercise-usb-on-mips-without-a-rom) and [CE](development.md#return-the-usb-port-to-windows-ce) tests add an optional synthetic AOA peer. Device mode reports no cable. No phone or host USB passthrough. |
 | Other peripherals | Partial configuration registers for the serial controllers, clocks and media devices | No tuner, Bluetooth calls, live CAN or steering wheel inputs |
 
 ### Audio clocks and capture

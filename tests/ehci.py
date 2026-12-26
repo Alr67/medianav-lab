@@ -10,18 +10,19 @@ from board import run_guest
 from run import board_command, install_exit_handlers
 
 
-def check_fixture(trace, negotiated):
+def check_fixture(trace, negotiated, sizes):
     events = [line for line in trace.splitlines() if line.startswith(b"fixture ")]
     expected = []
     if negotiated:
         expected = [b"fixture AOA request 51",
                     *(f"fixture AOA request 52 index {i}".encode() for i in range(6)),
                     b"fixture AOA request 53", b"fixture detached", b"fixture reattached as AOA"]
-    for size in (13, 512, 513, 1024, 16384, 0):
+    for size in sizes:
         for direction in ("OUT", "IN"):
             expected.append(f"fixture {direction} {size}".encode())
             if size and size % 512 == 0:
                 expected.append(f"fixture {direction} 0".encode())
+    expected.append(b"fixture pending IN")
     if events != expected:
         raise RuntimeError(f"Unexpected synthetic USB events: {events!r}")
 
@@ -39,8 +40,8 @@ def main(qemu, kernel):
         for mode in ("off", "on"):
             device = "usb-lab-aoa,id=peer,bus=usb-bus.0,port=1,negotiate=" + mode
             trace = run_guest(command + ["-device", device], directory, b"PASS AOA echo idle\n",
-                              on_uart=(b"unplug now\n", b"device_del peer\n"))
-            check_fixture(trace, mode == "on")
+                              on_uart=(b"fixture pending IN\n", b"device_del peer\n"))
+            check_fixture(trace, mode == "on", (13, 512, 513, 1024, 16384, 0))
     print("PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout, unplug and idle handback")
 
 

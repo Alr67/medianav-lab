@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import subprocess
 import tempfile
@@ -31,6 +32,20 @@ def rpc(vm, command, **arguments):
         if "return" in response:
             return response["return"]
     raise TimeoutError(f"No response to {command}")
+
+
+def wait_uart(path, event, count=1, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        log = path.read_bytes()
+        if b"Exception '" in log or b"ShowErr is running" in log:
+            raise RuntimeError("Guest exception")
+        if re.search(rb"^LAB \w+ FAIL", log, re.M):
+            raise RuntimeError("Guest reported a failed check")
+        if log.count(event) >= count:
+            return
+        time.sleep(0.05)
+    raise TimeoutError(f"Missing guest event {event!r} #{count}")
 
 
 def button(vm, point):
@@ -143,12 +158,25 @@ def make_stick(directory):
     return stick
 
 
-@contextmanager
+def insert_stick(vm, stick):
+    rpc(vm, "blockdev-add", **{
+        "driver": "raw", "node-name": "reinserted", "read-only": True,
+        "file": {"driver": "file", "filename": str(stick)},
+    })
+    rpc(vm, "device_add", driver="usb-storage", drive="reinserted",
+        removable=True, bus="usb-bus.0", port="1", id="lab-usb")
+
+
 def guest(qemu, image, directory, *, desktop, stick=None, audio="none", player=None, log=None):
     kernel = directory / "nk.raw"
     kernel.write_bytes(load_kernel(image))
     disk = None if desktop else make_demo(directory, player=player)
     command = board_command(qemu, kernel, disk, False, desktop=desktop, usb=stick, audio=audio)
+    return qmp_guest(command, directory, log)
+
+
+@contextmanager
+def qmp_guest(command, directory, log):
     with subprocess.Popen(command + ["-qmp", "stdio"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=log, bufsize=0,
                           env={**os.environ, "TMPDIR": str(directory)}) as vm:

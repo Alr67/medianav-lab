@@ -21,6 +21,7 @@ struct USBLabAOA {
     uint8_t fifo[16384];
     size_t used;
     bool zlp;
+    bool echoed;
 };
 
 static const USBDescStrings names = {
@@ -85,6 +86,7 @@ static void usb_lab_aoa_reset(USBDevice *dev)
     s->stage = 0;
     s->used = 0;
     s->zlp = false;
+    s->echoed = false;
 }
 
 static void usb_lab_aoa_switch(void *opaque)
@@ -172,6 +174,11 @@ static void usb_lab_aoa_data(USBDevice *dev, USBPacket *p)
         fprintf(stderr, "fixture OUT %zu\n", n);
     } else if (p->pid == USB_TOKEN_IN && p->ep->nr == 1) {
         if (!s->used && !s->zlp) {
+            if (s->echoed) {
+                /* Report the first pending read after echo, not every retry. */
+                s->echoed = false;
+                fprintf(stderr, "fixture pending IN\n");
+            }
             p->status = USB_RET_NAK;
             return;
         }
@@ -179,6 +186,7 @@ static void usb_lab_aoa_data(USBDevice *dev, USBPacket *p)
         usb_packet_copy(p, s->fifo, n);
         memmove(s->fifo, s->fifo + n, s->used - n);
         s->used -= n;
+        s->echoed = true;
         if ((!n || n < p->iov.size) && !s->used) {
             s->zlp = false;
         }

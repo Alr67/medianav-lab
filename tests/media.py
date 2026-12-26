@@ -11,25 +11,13 @@ import sys
 import tempfile
 import time
 
-from boot import capture, expect_screen, guest, rpc, tap
+from boot import capture, expect_screen, guest, insert_stick, rpc, tap, wait_uart
 from guest_io import sha256
 from player import bars, check_audio, exercise_player, expect_motion, noise
 from run import install_exit_handlers, regular_file
 
 ATTACHED = b"[ULC_Launcher] USER_MSG wParam 4, lParam 1"
 EXITED = b"LAB PLAYER EXIT 0\n"
-
-
-def wait_uart(path, event, count):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        log = path.read_bytes()
-        if b"Exception '" in log or b"ShowErr is running" in log:
-            raise RuntimeError("Guest exception while playing media")
-        if log.count(event) >= count:
-            return
-        time.sleep(0.1)
-    raise TimeoutError(f"Missing guest event {event!r} #{count}")
 
 
 def watch_to_end(vm, directory, menu):
@@ -79,12 +67,7 @@ def exercise(vm, directory, stick, log):
             tap(vm, 115, 300)
             expect_screen(vm, directory, "missing video", screens[kind + "-missing"])
             if kind == "avi":
-                rpc(vm, "blockdev-add", **{
-                    "driver": "raw", "node-name": "reinserted", "read-only": True,
-                    "file": {"driver": "file", "filename": str(stick)},
-                })
-                rpc(vm, "device_add", driver="usb-storage", drive="reinserted",
-                    removable=True, bus="usb-bus.0", port="1", id="lab-usb")
+                insert_stick(vm, stick)
                 wait_uart(log, ATTACHED, 2)
     tap(vm, 100, 430)
     expect_screen(vm, directory, "home after USB removal", screens["home"])

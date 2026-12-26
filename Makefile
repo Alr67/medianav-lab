@@ -14,7 +14,7 @@ CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp
 EXPORTS := lab_reset lab_set_player lab_tap lab_volume web_pixels web_control
 
 .DELETE_ON_ERROR:
-.PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-desktop test-boot test-usb \
+.PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl
 test: build/ui-test
 	./build/ui-test
@@ -47,9 +47,13 @@ wince: build/medianav.exe
 
 build/libcoredll.a: $(WINCE_SDK)/defs/coredll.def
 build/libwave.a: tests/wave.def
+build/libdriver.a: tests/driver.def
 
-build/libcoredll.a build/libwave.a: | build
+build/libcoredll.a build/libwave.a build/libdriver.a: | build
 	"$(RETRO)/bin/llvm-dlltool" -m r4000 -d $< -l $@
+
+CE_CC = "$(RETRO)/bin/clang" -target mipsel-pc-wince6.0-gnu -march=mips2 \
+        $(CFLAGS_LAB) -ffreestanding -fno-builtin -nostdlib -fuse-ld=lld
 
 build/medianav.exe: $(APP) $(HEADERS) platform/wince/main.c
 build/storage-check.exe: tests/storage_wince.c
@@ -61,11 +65,18 @@ build/mic-check.exe: tests/mic_wince.c tests/include/windows.h tests/include/str
                      $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h
 build/mic-check.exe: CFLAGS_LAB += -Itests/include -I$(AA)/core -I$(AA)/platform/windows
 
+build/aausb-check.exe build/aau.dll: CFLAGS_LAB += -Itests/include -I$(AA)/platform/ehci -isystem $(AA)/platform/wince
+build/aausb-check.exe build/aau.dll: tests/include/windows.h tests/include/string.h tests/include/winioctl.h \
+                                    $(AA)/platform/ehci/ehci.h $(AA)/platform/wince/aausb.h build/libdriver.a
+build/aausb-check.exe: tests/aausb_wince.c
+# LLD places DWORD export tables after the NUL-terminated DLL name. Keep its size a multiple of four.
+build/aau.dll: tests/sync_wince.c tests/include/pkfuncs.h tests/include/stdio.h Makefile \
+               $(AA)/platform/wince/aausb.c $(AA)/platform/wince/aausb.def $(AA)/platform/ehci/ehci.c build/libcoredll.a
+	$(CE_CC) -shared -D__asm=lab_mips_sync $(filter %.c %.def %.a,$^) -Wl,-e,DllMain,--no-insert-timestamp -o $@
+
 build/medianav.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
-build/duplex-check.exe: build/libcoredll.a Makefile
-	"$(RETRO)/bin/clang" -target mipsel-pc-wince6.0-gnu -march=mips2 \
-	    $(CFLAGS_LAB) -ffreestanding -fno-builtin -nostdlib -fuse-ld=lld \
-	    $(filter %.c %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp -o $@
+build/duplex-check.exe build/aausb-check.exe: build/libcoredll.a Makefile
+	$(CE_CC) $(filter %.c %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp -o $@
 
 test-wince: wince web
 	node tests/compare.mjs "$(POCKETHLE)"
@@ -87,6 +98,10 @@ test-ehci: | build
 test-desktop: | build
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/boot.py "$(QEMU)" "$(IMAGE)" --desktop
+
+test-aausb: build/aausb-check.exe build/aau.dll
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/aausb.py "$(QEMU)" "$(IMAGE)"
 
 test-boot test-usb: wince web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }

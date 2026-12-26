@@ -122,7 +122,7 @@ An existing checkout can be passed as `AA=/path/to/checkout`. The checks cover c
 
 ### Exercise USB on MIPS without a ROM
 
-Use the same upstream checkout, [the lab QEMU build](emulation.md#build-the-emulator), Clang with a MIPS target, `ld.lld` and `llvm-objcopy`. If you built QEMU before the USB fixture was added, rerun `rom/build-qemu.sh` with the original archive. No kernel, CE compiler, physical USB device or phone is needed.
+Use the same upstream checkout, [the lab QEMU build](emulation.md#build-the-emulator), Clang with a MIPS target, `ld.lld` and `llvm-objcopy`. After updating the board or the USB fixture, rerun `rom/build-qemu.sh` with the original archive. An older build can miss the pending read used to trigger disconnection. No kernel, CE compiler, physical USB device or phone is needed.
 
 ```sh
 make test-ehci
@@ -140,6 +140,33 @@ Look for `PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout
 The [optional QEMU device](../rom/usb-lab-aoa.c) implements only the part of [Android Open Accessory 1.0](https://source.android.com/docs/core/interaction/accessories/aoa) used in this test. It accepts six UTF-8 strings in index order and echoes up to 16 KiB locally. It logs request numbers, indices and transfer lengths. It has no connection to host USB or Android.
 
 Both accessory runs recover from an empty read timeout and compare 13, 512, 513, 1,024 and 16,384 bytes, plus zero-length packets. The [host test](../tests/ehci.py) checks the sequence independently and unplugs the device during a final pending read. The guest must report `EHCI_GONE` before releasing the controller. This covers the portable transport layer. Android Auto projection, CE driver loading and timing on a physical unit are outside this test.
+
+### Return the USB port to Windows CE
+
+This optional test runs the upstream USB driver in the guest kernel. Use the same Android Auto checkout, [CE compiler and SDK](#build-the-windows-ce-app), [lab QEMU build and trusted private kernel](emulation.md), `sfdisk` and mtools. **Use only the disposable virtual machine.** Never install the test executable or driver on a head unit.
+
+```sh
+make test-aausb IMAGE=private/NK.bin
+```
+
+Expect the following line after the guest has read a new USB stick.
+
+```text
+PASS: CE AAU1: negotiation, 513-byte echo, disconnect during read and native USB handback
+```
+
+1. The [CE test application](../tests/aausb_wince.c) copies the driver from synthetic eMMC into guest RAM. It registers the stream driver, opens `AAU1:` and checks for an empty port.
+2. The [host test](../tests/aausb.py) plugs in the QEMU peer. The driver negotiates accessory mode and the application verifies all 513 bytes of a round trip through `WriteFile` and `ReadFile`.
+3. QEMU reports the next read waiting on the empty endpoint. The test removes the device and expects zero bytes and CE error 1167 (`ERROR_DEVICE_NOT_CONNECTED`).
+4. The application stops, closes and deregisters the driver. Only then does the test attach a fresh read-only FAT32 image to the same port. CE must read the marker at `\MD\HANDOFF.TXT`. The host checks that the image digest is unchanged.
+
+The build compiles [aausb.c](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/wince/aausb.c) and the portable EHCI code from their external checkout. A [compiler adapter](../tests/sync_wince.c) implements the driver's MSVC `sync` intrinsic for Clang Retro. The test uses no installer, network, host USB or phone. It cannot verify projection or physical timing.
+
+#### Why the build produces `aau.dll`
+
+The [tested linker](https://github.com/clang-retro/llvm/blob/e0948630aa26ab50ac5119ed1b3ae586242281b6/lld/COFF/DLL.cpp#L1285-L1311) puts the export address table immediately after the DLL name. With `aausb.dll` that string occupies ten bytes including the terminator. The resulting 32-bit export tables were misaligned. A minimal test DLL with the same issue loaded, then faulted in `GetProcAddressW` on this MIPS kernel. With aligned tables, lookup, registration and removal succeeded.
+
+The build links as `aau.dll` (eight bytes including the terminator), checks the export table bounds and alignment, then stages the DLL under its usual name `aausb.dll`. If the check fails after a toolchain change, inspect the linked PE before running the guest.
 
 ### Test simultaneous speech and microphone audio in CE
 
