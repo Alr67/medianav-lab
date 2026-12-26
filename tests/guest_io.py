@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import struct
 import sys
@@ -14,6 +15,7 @@ import tempfile
 import time
 import wave
 
+import emmc
 from run import ROOT, board_command, install_exit_handlers, load_kernel, make_demo
 
 TIMEOUT = 60
@@ -96,13 +98,23 @@ def main(qemu, image, mode):
         directory = Path(tmp)
         kernel = directory / "nk.raw"
         kernel.write_bytes(load_kernel(image))
-        disk = make_demo(directory, build / f"{mode}-check.exe")
+        program = build / f"{mode}-check.exe"
         sound = directory / "sound.wav"
         audio = "none"
-        if mode in ("audio", "mic"):
-            audio = "wav,path=" + str(sound).replace(",", ",,")
-        else:
+        if mode == "storage":
+            backup = directory / "backup"
+            markers = ("slot", "café.txt", "pause voilà.txt", "voilà.txt")
+            for slot, (card, marker) in enumerate(zip(emmc.CARDS, markers), 1):
+                (backup / card).mkdir(parents=True)
+                (backup / card / marker).write_bytes(struct.pack("<I", slot))
+            system = backup / "Storage Card/System"
+            system.mkdir()
+            shutil.copyfile(program, system / "UpgradeManager.exe")
+            disk = emmc.from_folders(directory, backup)
             before = sha256(disk)
+        else:
+            disk = make_demo(directory, program)
+            audio = "wav,path=" + str(sound).replace(",", ",,")
         with subprocess.Popen(board_command(qemu, kernel, disk, False, audio=audio,
                                             mic_tone=mode == "mic"),
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -127,7 +139,7 @@ def main(qemu, image, mode):
         else:
             if sha256(disk) != before:
                 raise RuntimeError("The synthetic eMMC image changed despite snapshot=on")
-            print("PASS: CE wrote, reopened and verified 4 KiB, input image unchanged")
+            print("PASS: CE identified four volumes, verified 4 KiB on each, base disk unchanged")
 
 
 if __name__ == "__main__":

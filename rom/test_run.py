@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import signal
@@ -12,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import emmc
 import run
 from test_nkbin import container, records
 
@@ -130,6 +132,8 @@ class RunTests(unittest.TestCase):
                 ("--seconds", "0"), ("--seconds", "-1"), ("--seconds", "nan"),
                 ("--seconds", "inf"), ("--demo", "--disk", self.image), ("-drive", "x"),
                 ("--player", self.image), ("--demo", "--player", os.devnull),
+                ("--storage", self.root, "--demo"), ("--storage", self.root, "--disk", self.image),
+                ("--storage", self.root, "--player", self.image),
             ):
                 with self.subTest(options=options):
                     self.assertEqual(self.boot(*options)[0], 2)
@@ -172,6 +176,136 @@ class RunTests(unittest.TestCase):
         self.assertEqual(status, 124)
         self.assertIn("Time limit reached", err)
         self.assertEqual(self.leftovers(), [])
+
+    def test_backup_rejects_bad_inputs_before_copying(self):
+        backup = self.root / "backup"
+        card = backup / "Storage Card"
+        backup.mkdir()
+        with mock.patch("subprocess.run") as process:
+            self.assertEqual(self.boot("--storage", backup)[0], 2)
+            card.symlink_to(self.root)
+            self.assertEqual(self.boot("--storage", backup)[0], 2)
+            card.unlink()
+            card.mkdir()
+            (backup / "storage card2").mkdir()
+            self.assertEqual(self.boot("--storage", backup)[0], 2)
+            (backup / "storage card2").rmdir()
+            (card / "SYSTEM").mkdir()
+            for name in ("system", "trailing.", "space ", "AUX.ini", "x:y", "b?d",
+                         "bad\x01", os.fsdecode(b"\xff")):
+                with self.subTest(name=name):
+                    (card / name).touch()
+                    self.assertEqual(self.boot("--storage", backup)[0], 2)
+                    (card / name).unlink()
+            link = card / "SYSTEM" / "link"
+            for target in (self.image, self.root, self.root / "missing"):
+                link.symlink_to(target)
+                self.assertEqual(self.boot("--storage", backup)[0], 2)
+                link.unlink()
+            os.mkfifo(link)
+            self.assertEqual(self.boot("--storage", backup)[0], 2)
+            link.unlink()
+            with link.open("wb") as stream:
+                stream.truncate(4 << 30)
+            self.assertEqual(self.boot("--storage", backup)[0], 2)
+            process.assert_not_called()
+        self.assertEqual(self.leftovers(), [])
+
+    @unittest.skipUnless(
+        all(map(shutil.which, ("sfdisk", "mformat", "mmd", "mcopy", "mtype", "mdir"))),
+        "needs sfdisk and mtools in PATH",
+    )
+    def test_backup_boot(self):
+        backup = self.root / "input with spaces"
+        system = backup / "Storage Card/System"
+        nav = backup / "Storage Card4/NNG"
+        (system / "empty").mkdir(parents=True)
+        nav.mkdir(parents=True)
+        (nav / "café.txt").write_bytes(b"short")
+        (nav / "pause café.txt").write_bytes(b"test")
+        (nav / "longfilename.txt").write_bytes(b"long")
+        (nav / "LONGFI~1.TXT").write_bytes(b"literal")
+        (nav / "longdirectory").mkdir()
+        (nav / "LONGDI~1").mkdir()
+        (nav / "hôtel").mkdir()
+        (nav / "hôtel/voilà.txt").write_bytes(b"short Unicode")
+        for folder in ("$RECYCLE.BIN", "!old", "#recycle", "maps [eu]", "[1]", "音楽", "שיר"):
+            directory = backup / "Storage Card" / folder
+            (directory / "sub").mkdir(parents=True)
+            (directory / "a.txt").write_bytes(b"plain")
+            (directory / "voilà.txt").write_bytes(b"accent")
+            (directory / "曲").write_bytes(b"uncased")
+        (backup / "ignored.txt").write_bytes(b"outside")
+        program = system / "upgrademanager.EXE"
+        program.write_bytes(b"MZ test")
+        execute = subprocess.run
+
+        def boot_or_copy(command, **options):
+            if command[0] != str(self.qemu):
+                return execute(command, **options)
+            disk = Path(options["env"]["TMPDIR"]) / "emmc.img"
+            self.assertIn(f"if=sd,file={disk},format=raw,snapshot=on", command)
+            table = json.loads(subprocess.check_output(["sfdisk", "--json", disk]))["partitiontable"]
+            parts = [f"{disk}@@{p['start'] * 512}" for p in table["partitions"]]
+            self.assertEqual(len(parts), 4)
+            self.assertEqual(subprocess.check_output(
+                ["mtype", "-i", parts[0], "::/System/UpgradeManager.exe"]), b"MZ test")
+            for part in parts[1:3]:
+                self.assertEqual(subprocess.check_output(["mdir", "-b", "-i", part, "::/"]), b"")
+            self.assertEqual(subprocess.check_output(
+                ["mtype", "-i", parts[3], "::/NNG/pause café.txt"],
+                env={**os.environ, "LC_ALL": "C.UTF-8"}), b"test")
+            return subprocess.CompletedProcess(command, 0)
+
+        with mock.patch("subprocess.run", boot_or_copy), mock.patch.dict(os.environ, LC_ALL="C"):
+            status, out, err = self.boot("--storage", backup, "--desktop")
+            self.assertEqual(status, 0, err)
+            self.assertIn("System/UpgradeManager.exe: present", out)
+            self.assertIn("System/AppMain.exe: absent", out)
+            self.assertIn("Storage Card3: absent", out)
+            self.assertNotIn("ignored.txt", out)
+            with mock.patch.object(emmc.filecmp, "cmp", return_value=False):
+                status, _, err = self.boot("--storage", backup)
+                self.assertEqual(status, 2)
+                self.assertIn("round trip", err)
+            (nav / "à").mkdir()
+            (nav / "à/x.txt").touch()
+            status, _, err = self.boot("--storage", backup)
+            self.assertEqual(status, 2)
+            self.assertIn("cannot preserve short FAT name", err)
+        self.assertEqual(program.read_bytes(), b"MZ test")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_backup_tool_timeout(self):
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("mcopy", 600)):
+            with self.assertRaisesRegex(ValueError, "mcopy timed out"):
+                emmc.tool(self.image, "mcopy")
+
+    def test_backup_verification(self):
+        original, copy = self.root / "source", self.root / "copy"
+        original.mkdir()
+        copy.mkdir()
+        (original / "café.txt").write_bytes(b"abc")
+        restored = copy / "cafÉ.txt"
+        restored.write_bytes(b"abc")
+        tree = emmc.inventory(original)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            emmc.verify(original, tree, copy)
+        self.assertIn("letter case", out.getvalue())
+        added = original / "late.txt"
+        added.touch()
+        with self.assertRaisesRegex(ValueError, "changed while copying"):
+            emmc.verify(original, tree, copy)
+        added.unlink()
+        restored.write_bytes(b"bad")
+        with self.assertRaises(ValueError):
+            emmc.verify(original, tree, copy)
+        restored.rename(copy / "different.txt")
+        with self.assertRaises(ValueError):
+            emmc.verify(original, tree, copy)
+        (copy / "different.txt").unlink()
+        with self.assertRaises(ValueError):
+            emmc.verify(original, tree, copy)
 
     @unittest.skipUnless(
         all(map(shutil.which, ("sfdisk", "mformat", "mmd", "mcopy", "mtype"))),

@@ -76,6 +76,7 @@ The synthetic board test needs no firmware. It verifies UART output, LCD interru
 | `--mic-tone` | Feed a synthetic 1 kHz left and 500 Hz right signal to CE recording programs. The default input is silence. Neither mode opens the host microphone. |
 | `--demo --display` | The original ULC launcher starts the lab dashboard from a synthetic eMMC. Build [the Windows CE app](development.md#build-the-windows-ce-app) first. |
 | `--demo --player private/SnurkPlayer.exe --usb build/media.img --display` | The dashboard launches a separate player from the eMMC. [Build the app and video stick](development.md#launch-the-player-from-the-dashboard) first. |
+| `--storage private/backup --display` | Rebuild a temporary four-partition disk from [unpacked folders](#boot-from-unpacked-storage). The guest can execute programs in those folders. |
 | `--disk private/emmc.img --display` | The guest sees a disposable overlay over an existing **raw whole-disk file**. Only a synthetic 4 GiB layout has been tested. |
 | `--seconds 10` | A bounded, headless run of the normal launch path with no disk. Expect diagnostic output. The display can stay blank without application storage. |
 
@@ -83,11 +84,39 @@ Close the SDL window or press Ctrl+C in the terminal. With `--seconds`, expirati
 
 `--desktop` sets the observed ULC2 `bRunExplorer` field in **guest RAM** using QEMU's [generic loader](https://www.qemu.org/docs/master/system/generic-loader.html). The 16-bit field sits at physical address `0x000ffc00 + 0x94`. This asks the guest to launch its own Explorer. The on-disk kernel is unchanged.
 
-`--demo` requires `sfdisk` and mtools (`mformat`, `mmd`, `mcopy`). It creates a sparse, 4 GiB temporary disk with a 256 MiB FAT32 partition and places the lab executable at `\Storage Card\System\UpgradeManager.exe`. This name is for the simulated disk only. **Never copy it over files on a head unit.** Use either `--demo` or `--disk`. Both can be combined with a USB image.
+`--demo` requires `sfdisk` and mtools (`mformat`, `mmd`, `mcopy`). It creates a sparse, 4 GiB temporary disk with a 256 MiB FAT32 partition and places the lab executable at `\Storage Card\System\UpgradeManager.exe`. This name is for the simulated disk only. **Never copy it over files on a head unit.** Choose one of `--demo`, `--storage` and `--disk`. Each can be combined with a USB image.
 
 `--player` requires `--demo` and copies a trusted local executable to `\Storage Card\System\SnurkPlayer.exe`. The dashboard enables its video controls when that file is present. The two programs remain accessible if the virtual stick goes away.
 
 The runner accepts regular image files, disables guest networking and the monitor, and uses [snapshot mode](https://www.qemu.org/docs/master/system/images.html) for the eMMC. Its short-lived kernel and disk files live in a private directory under `build/`. A forced kill can leave files or a child process behind. Confirm that QEMU has exited before removing any leftovers. Running QEMU directly with different drive or monitor options changes these guarantees.
+
+## Boot from unpacked storage
+
+Start with a trusted, offline copy you have permission to use. Keep it private and unchanged while the runner works. Put the folders directly inside `private/backup` with their original names. `Storage Card` is required. The other three folders are optional.
+
+```text
+private/backup/
+├── Storage Card/
+│   └── System/
+│       └── UpgradeManager.exe
+├── Storage Card2/
+├── Storage Card3/
+└── Storage Card4/
+```
+
+With `sfdisk` and mtools (`mformat`, `mmd`, `mcopy`) in PATH, try Explorer first.
+
+```sh
+python3 rom/run.py boot private/NK.bin --storage private/backup --desktop --display
+```
+
+Open **My Device** to see all four volumes. Missing folders produce empty volumes in the same positions. Other top-level entries are ignored. The runner reports file counts and checks for the three LG programs under `Storage Card/System`. Omit `--desktop` to let ULC use its normal launch path. The file names alone cannot establish that the LG software works. Only synthetic folders have been tested.
+
+The runner creates a sparse 4 GiB disk under `build/`. Allow space for the files, one verification copy of the largest volume, FAT overhead and guest writes. Each partition has at least 64 MiB. The distinct labels `LAB1` through `LAB4` matter. With identical labels this kernel read the first partition's marker through all four paths.
+
+Links, special files and ambiguous FAT names are rejected. The runner reads the files back before starting QEMU, reports case changes and fails on missing paths or changed contents. It uses the tested kernel's OEM code page 437 for short names. Where a short name would lose an accent, the runner requests a Unicode entry with mixed case, such as `Voilà.Txt` for `voilà.txt`. Some names still cannot survive the round trip.
+
+The synthetic layout, volume IDs, attributes, short names and timestamps may differ from the original. Prefer `--disk` if you have a raw whole-disk backup and need its original metadata.
 
 ## Verify the guest
 
@@ -107,7 +136,7 @@ make test-mic IMAGE=private/NK.bin
 | `test-desktop` | None beyond Python and the emulator | Desktop, icon selection and a double-click into **My Device** on a diskless guest |
 | `test-boot` | [Windows CE and web toolchains](development.md), Node.js, sfdisk, mtools | LG launcher starts the demo. Fourteen whole-screen captures match the WebAssembly reference across 13 taps. |
 | `test-usb` | Same as `test-boot` except sfdisk | Explorer opens **MD** on a temporary read-only USB image and launches `Lab.exe`. The same 14 frames match and **Quitter** returns to Explorer. |
-| `test-storage` | Windows CE toolchain, sfdisk, mtools | A CE program creates, writes, flushes, closes, reopens and verifies a 4 KiB file. The base disk's full SHA-256 is unchanged after exit. |
+| `test-storage` | Windows CE toolchain, sfdisk, mtools | CE reads a distinct marker on each of four volumes, then creates, flushes, reopens and verifies a 4 KiB file on each. The base disk's full SHA-256 is unchanged after exit. |
 | `test-audio` | Windows CE toolchain, sfdisk, mtools | Nine half-second waveOut clips. The test checks every channel sign at 48 kHz, the pitch after rate changes, mono duplication and total duration. |
 | `test-mic` | Same as `test-audio` and the [Android Auto source checkout](development.md#check-android-auto-components) | The upstream audio thread plays a synthetic speech clip and captures 48 kHz mono through CE. The test checks the resulting 16 kHz blocks, timing, continuity, both input tones and 400 Hz output. |
 | [`test-player` and `test-player-h264`](development.md#play-video-through-windows-ce) | External player, GStreamer, mtools and optionally x264 | Video starts over USB, pauses, resumes and closes. The AVI test measures both audio channels. |

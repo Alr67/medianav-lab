@@ -4,7 +4,6 @@
 
 import argparse
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -12,11 +11,12 @@ import tempfile
 import time
 from pathlib import Path
 
+import emmc
 from nkbin import read_image
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE, ENTRY = 0x80100000, 0x80100004
-PROGRAMS = ("ULC_launcher.exe", "explorer.exe", "UpgradeManager.exe", "MicomManager.exe", "AppMain.exe")
+PROGRAMS = ("ULC_launcher.exe", "explorer.exe", *emmc.PROGRAMS)
 
 
 def regular_file(path: Path) -> Path:
@@ -36,28 +36,11 @@ def make_demo(directory: Path, program: Path | None = None, *, player: Path | No
     program = regular_file(program or ROOT / "build/medianav.exe")
     if player is not None:
         player = regular_file(player)
-    tools = {name: shutil.which(name) for name in ("sfdisk", "mformat", "mmd", "mcopy")}
-    missing = [name for name, found in tools.items() if not found]
-    if missing:
-        raise ValueError(f"--demo needs these tools in PATH: {', '.join(missing)}")
-    disk = directory.resolve() / "emmc.img"
-    with open(disk, "xb") as stream:  # never reuse an existing image
-        stream.truncate(4 << 30)  # sparse
-
-    def tool(name, *arguments, **options):
-        subprocess.run(
-            [tools[name], *arguments], cwd=disk.parent, check=True,
-            stdout=subprocess.DEVNULL, **options,
-        )
-
-    partition = f"{disk.name}@@1048576"
-    tool("sfdisk", "--no-reread", "--no-tell-kernel", disk.name,
-         input=b"label: dos\nstart=2048, size=524288, type=c\n")
-    tool("mformat", "-i", partition, "-F", "-H", "2048", "-T", "524288", "-v", "LAB", "::")
-    tool("mmd", "-i", partition, "::/System")
-    tool("mcopy", "-i", partition, str(program), "::/System/UpgradeManager.exe")
+    disk, (partition,) = emmc.format_disk(directory, [256])
+    emmc.tool(disk, "mmd", "-i", partition, "::/System")
+    emmc.tool(disk, "mcopy", "-i", partition, program, "::/System/UpgradeManager.exe")
     if player is not None:
-        tool("mcopy", "-i", partition, str(player), "::/System/SnurkPlayer.exe")
+        emmc.tool(disk, "mcopy", "-i", partition, player, "::/System/SnurkPlayer.exe")
     return disk
 
 
@@ -125,7 +108,12 @@ def boot(args) -> int:
     with tempfile.TemporaryDirectory(prefix="run-", dir=build) as scratch:
         kernel = Path(scratch) / "nk.raw"
         kernel.write_bytes(data)
-        disk = make_demo(Path(scratch), player=args.player) if args.demo else args.disk
+        disk = args.disk
+        if args.demo:
+            disk = make_demo(Path(scratch), player=args.player)
+        elif args.storage:
+            disk = emmc.from_folders(Path(scratch), args.storage)
+            sys.stdout.flush()
         command = board_command(qemu, kernel, disk, args.display, desktop=args.desktop,
                                 usb=args.usb, audio="sdl" if args.sound else "none",
                                 mic_tone=args.mic_tone)
@@ -170,6 +158,8 @@ def main(argv=None) -> int:
     storage = sub.add_mutually_exclusive_group()
     storage.add_argument("--demo", action="store_true",
                          help="use a temporary eMMC that holds build/medianav.exe")
+    storage.add_argument("--storage", type=Path, metavar="DIR",
+                         help="build a temporary eMMC from trusted Storage Card folders, discard guest writes")
     storage.add_argument("--disk", type=Path, metavar="PATH",
                          help="raw eMMC image file, guest writes are discarded")
     sub.add_argument("--player", type=Path, metavar="EXE",
