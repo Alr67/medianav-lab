@@ -38,7 +38,8 @@
 #define LCD   0x15000000
 #define PLL   66
 
-typedef struct Lab Lab;
+#define TYPE_MEDIANAV_MACHINE MACHINE_TYPE_NAME("medianav")
+OBJECT_DECLARE_SIMPLE_TYPE(Lab, MEDIANAV_MACHINE)
 typedef struct {
     Lab *lab;
     QEMUTimer *timer;
@@ -47,6 +48,8 @@ typedef struct {
 } Counter;
 
 struct Lab {
+    MachineState parent_obj;
+    bool mic_tone;
     MIPSCPU *cpu;
     MediaNavStorage *storage;
     MediaNavDma *dma;
@@ -367,6 +370,21 @@ static uint64_t lab_read(void *opaque, hwaddr addr, unsigned size)
     return 0;
 }
 
+/* CE programs one shared PSC2 clock when opening its first wave device. */
+static unsigned psc2_rate(const uint32_t *p)
+{
+    unsigned div = (p[2] >> 13) & 3;
+    if (!div || p[1] != 3) {
+        return 0;
+    }
+    switch (p[2] & ~0x6000U) {
+    case 0xf42c14f0: return p[0] == 3 ? 64000 >> div : 0;
+    case 0xf41d14f0: return p[0] == 3 ? 96000 >> div : 0;
+    case 0xf41f14f0: return p[0] == 0x13 ? 88200 >> div : 0;
+    default: return 0;
+    }
+}
+
 static void lab_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
 {
     Lab *s = opaque;
@@ -460,17 +478,25 @@ static void lab_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
             uint32_t *p = s->psc[(addr - PSC) >> 12];
             switch (addr & 4095) {
             case 0: case 4: case 8: case 12: case 0x20:
+                if (p == s->psc[2] && p[5] && (addr & 4095) <= 8 &&
+                    p[(addr & 4095) / 4] != value) {
+                    break;
+                }
                 p[(addr & 4095) / 4] = value;
                 return;
             case 0x10:
-                if (p == s->psc[2] && (p[0] & 7) == 3 && !(value & ~7U)) {
-                    if ((value & 3) && !medianav_dma_tx(s->dma, value & 1)) {
+                if (p == s->psc[2] && (p[0] & 7) == 3 && !(value & ~0x77U)) {
+                    unsigned rate = psc2_rate(p);
+                    if ((value & 0x11) && !rate) {
                         break;
                     }
-                    if (value & 1) {
-                        p[5] = 0x10;
-                    } else if (value & 2) {
-                        p[5] = 0;
+                    if (value & 3) {
+                        medianav_dma_tx(s->dma, value & 1 ? rate : 0);
+                        p[5] = (p[5] & ~0x10U) | ((value & 1) << 4);
+                    }
+                    if (value & 0x30) {
+                        medianav_dma_rx(s->dma, value & 0x10 ? rate : 0);
+                        p[5] = (p[5] & ~0x20U) | ((value & 0x10) << 1);
                     }
                     return;
                 }
@@ -596,7 +622,7 @@ static void handoff(void *opaque)
 
 static void lab_init(MachineState *ms)
 {
-    Lab *s = g_new0(Lab, 1);
+    Lab *s = MEDIANAV_MACHINE(ms);
     Clock *clock = clock_new(OBJECT(ms), "cpu-refclk");
     clock_set_hz(clock, PLL * 12000000);
     s->cpu = mips_cpu_create_with_clock(ms->cpu_type, clock, false);
@@ -619,7 +645,8 @@ static void lab_init(MachineState *ms)
     }
     memory_region_add_subregion(get_system_memory(), 0, ms->ram);
     s->storage = medianav_storage_init(qemu_allocate_irq(level_irq, s, 89));
-    s->dma = medianav_dma_init(ms->ram, s->storage, qemu_allocate_irq(level_irq, s, 75));
+    s->dma = medianav_dma_init(ms->ram, s->storage, qemu_allocate_irq(level_irq, s, 75),
+                               s->mic_tone);
     /* Second DDR bank includes the LCD, ITE, GP, MAE and EXT pools. */
     memory_region_init_ram(&s->media, NULL, "medianav.media",
                            256 * MiB, &error_fatal);
@@ -633,8 +660,24 @@ static void lab_init(MachineState *ms)
     }
 }
 
+static bool get_mic_tone(Object *obj, Error **errp)
+{
+    return MEDIANAV_MACHINE(obj)->mic_tone;
+}
+
+static void set_mic_tone(Object *obj, bool value, Error **errp)
+{
+    Lab *s = MEDIANAV_MACHINE(obj);
+    if (s->dma) {
+        error_setg(errp, "Set mic-tone before machine initialization");
+        return;
+    }
+    s->mic_tone = value;
+}
+
 static void lab_machine(MachineClass *mc)
 {
+    object_class_property_add_bool(OBJECT_CLASS(mc), "mic-tone", get_mic_tone, set_mic_tone);
     mc->desc = "Media Nav Evolution lab (partial Au13xx, direct entry)";
     mc->init = lab_init;
     mc->default_cpu_type = MIPS_CPU_TYPE_NAME("au13xx-lab");
@@ -643,4 +686,4 @@ static void lab_machine(MachineClass *mc)
     mc->max_cpus = 1;
 }
 
-DEFINE_MACHINE("medianav", lab_machine)
+DEFINE_MACHINE_EXTENDED("medianav", MACHINE, Lab, lab_machine, false, NULL)

@@ -97,9 +97,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(command[command.index("-device") + 1], "loader,addr=0xffc94,data=1,data-len=2")
         self.assertEqual(command[command.index("-display") + 1], "sdl")
         self.assertIn("sdl,out.buffer-length=10667,out.frequency=48000", command)
+        self.assertIn("medianav", command)
         self.assertIn("shift=1,align=on", command)
         self.assertNotIn("-drive", command)
         self.assertEqual(self.leftovers(), [])
+
+    def test_synthetic_microphone_does_not_enable_sound(self):
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as vm:
+            self.assertEqual(self.boot("--mic-tone")[0], 0)
+        command = vm.call_args.args[0]
+        self.assertIn("medianav,mic-tone=on", command)
+        self.assertIn("none,out.frequency=48000", command)
 
     def test_storage_must_be_a_regular_file(self):
         link = self.root / "link"

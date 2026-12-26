@@ -42,7 +42,7 @@ make wince
 file build/medianav.exe
 ```
 
-Expect a PE32 Windows CE 6.00 executable for MIPS R4000. `RETRO` and `WINCE_SDK` can point to existing checkouts. The lab uses the SDK's `coredll.def` for imports and declares the small set of APIs it uses. The [audio check](../tests/audio_wince.c) adds a separate [waveOut import list](../tests/waveout.def). No CE ROM or Microsoft build environment is required for compilation.
+Expect a PE32 Windows CE 6.00 executable for MIPS R4000. `RETRO` and `WINCE_SDK` can point to existing checkouts. The lab uses the SDK's `coredll.def` for imports and declares the small set of APIs it uses. The [audio checks](../tests/audio_wince.c) add a separate [wave import list](../tests/wave.def). No CE ROM or Microsoft build environment is required for compilation.
 
 ## Compare the MIPS and web builds
 
@@ -119,3 +119,15 @@ make test-aa
 ```
 
 An existing checkout can be passed as `AA=/path/to/checkout`. The checks cover connection timing and day/night selection, the simulated USB host, the H.264 filler helper and microphone downsampling. They need no phone, certificates, firmware or installer. See the [integration notes](projects.md) for what remains unverified.
+
+### Test simultaneous speech and microphone audio in CE
+
+With the same checkout, the [Windows CE compiler](#build-the-windows-ce-app), [custom QEMU build and kernel](emulation.md), `sfdisk` and mtools, run the following from the lab root.
+
+```sh
+make test-mic IMAGE=private/NK.bin
+```
+
+The [test program](../tests/mic_wince.c) links the upstream [audio.c](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/windows/audio.c) and `down3.c` unchanged. The application opens the media stream with zero bytes, plays half a second of 400 Hz audio on the speech channel, and runs the microphone thread for two seconds. A local callback checks 1024-sample blocks, continuous phase, input frequencies and elapsed time. The host checks a temporary WAV file. Expect `PASS: Android Auto audio module on CE`. No phone, network or audio hardware is involved.
+
+Opening 16 kHz speech first can leave the [shared clock at 16 kHz](emulation.md#audio-clocks-and-capture). In a four-second trial, the module delivered 1.28 seconds of audio at triple pitch. Opening the 48 kHz media stream first produced 3.968 seconds at the expected pitch. The zero-byte call is a test setup only. It also sets `audio_playing`, which can change the speaker source through the full application's [watch_sound](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/wince/main.c). This test does not run that code.

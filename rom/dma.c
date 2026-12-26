@@ -1,18 +1,22 @@
 /* SPDX-License-Identifier: MIT
- * Au13xx descriptor DMA for SD0 and the primary I2S output.
+ * Au13xx descriptor DMA for SD0 and the primary I2S controller.
  */
 #include "qemu/osdep.h"
 #include "qemu/audio.h"
+#include "qemu/main-loop.h"
+#include "qemu/timer.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
 #include "hw/core/irq.h"
+#include "system/address-spaces.h"
 #include "system/memory.h"
+#include "system/runstate.h"
 #include "system/system.h"
 #include "dma.h"
 
 #define UART  0x10100000
 #define SD    0x10600000
-#define PSC2_TX 0x10a0201c
+#define PSC2_DATA 0x10a0201c
 #define CHAN  0x14002000
 #define DDMA  0x14003000
 
@@ -20,6 +24,7 @@
 #define FROM_CARD 0x93fa1904
 #define TO_CARD   0xbe8a1904
 #define TO_PSC2   0xbf251904
+#define FROM_PSC2 0xa7f51904
 
 struct MediaNavDma {
     MediaNavStorage *storage;
@@ -31,15 +36,25 @@ struct MediaNavDma {
     Notifier cleanup;
     AudioBackend *backend;
     SWVoiceOut *voice;
-    bool tx;
-    unsigned channel;
+    unsigned tx_rate, voice_rate, channel;
+    int64_t play_end;
     uint32_t next, offset, length;
     uint8_t pcm[4096];
+
+    QEMUTimer *capture;
+    bool mic_tone;
+    unsigned rx_rate, rx_channel, phase, frames;
+    uint32_t rx_dest, rx_length, rx_next;
 };
 
-MediaNavDma *medianav_dma_init(MemoryRegion *ram, MediaNavStorage *storage, qemu_irq irq)
+static void record(void *opaque);
+
+MediaNavDma *medianav_dma_init(MemoryRegion *ram, MediaNavStorage *storage,
+                               qemu_irq irq, bool mic_tone)
 {
     MediaNavDma *s = g_new0(MediaNavDma, 1);
+    s->capture = timer_new_ns(QEMU_CLOCK_VIRTUAL, record, s);
+    s->mic_tone = mic_tone;
     s->storage = storage;
     s->ram = memory_region_get_ram_ptr(ram);
     s->ram_size = memory_region_size(ram);
@@ -62,24 +77,80 @@ static void complete(MediaNavDma *s, unsigned channel, uint32_t next)
     dma_irq(s);
 }
 
+static void record(void *opaque)
+{
+    MediaNavDma *s = opaque;
+    uint8_t samples[sizeof(s->pcm)] = {0};
+    if (s->mic_tone) {
+        /* 1 kHz left and 500 Hz right expose channel swaps and mono mixing. */
+        for (unsigned i = 0; i < s->rx_length; i += 4) {
+            /* Tag 64 ms blocks so loss or replay survives the CE mono mix. */
+            int tag = s->rx_rate == 48000 ? (s->frames++ / 3072 % 64) * 16 : 0;
+            bool left = 2 * (s->phase % s->rx_rate) < s->rx_rate;
+            stw_le_p(samples + i, tag + (left ? 8192 : -8192));
+            stw_le_p(samples + i + 2, tag + (s->phase < s->rx_rate ? 4096 : -4096));
+            s->phase = (s->phase + 1000) % (2 * s->rx_rate);
+        }
+    }
+    if (address_space_write(&address_space_memory, s->rx_dest, MEMTXATTRS_UNSPECIFIED,
+                            samples, s->rx_length) != MEMTX_OK) {
+        error_report("PSC2 capture DMA failed");
+        qemu_system_shutdown_request_with_code(SHUTDOWN_CAUSE_GUEST_SHUTDOWN, 2);
+        return;
+    }
+    s->rx_length = 0;
+    complete(s, s->rx_channel, s->rx_next);
+}
+
+void medianav_dma_rx(MediaNavDma *s, unsigned rate)
+{
+    s->rx_rate = rate;
+    if (!rate) {
+        timer_del(s->capture);
+        s->phase = s->frames = 0;
+    } else if (s->rx_length && !timer_pending(s->capture)) {
+        /* CE receives stereo frames even when waveIn requests mono. */
+        int64_t delay = (int64_t)s->rx_length * NANOSECONDS_PER_SECOND / (rate * 4);
+        timer_mod_ns(s->capture, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay);
+    }
+}
+
+static void start_voice(void *opaque);
+
 static void play(void *opaque, int available)
 {
     MediaNavDma *s = opaque;
-    if (!s->tx && (!s->length || (s->chan[s->channel][0] & 1))) {
-        /* Let the backend drain its last frames before suspending the voice. */
-        if (available >= audio_be_get_buffer_size_out(s->backend, s->voice)) {
+    if (s->tx_rate != s->voice_rate &&
+        (s->tx_rate || !s->length || (s->chan[s->channel][0] & 1))) {
+        /* QEMU can reserve up to one output frame of input at an 8 kHz sink. */
+        int reserve = 4 * DIV_ROUND_UP(s->voice_rate, 8000);
+        if (available >= audio_be_get_buffer_size_out(s->backend, s->voice) - reserve) {
             audio_be_set_active_out(s->backend, s->voice, false);
+            if (s->tx_rate) {
+                /* Reopen only after leaving the mixer callback. */
+                aio_bh_schedule_oneshot(qemu_get_aio_context(), start_voice, s);
+            }
         }
         return;
     }
-    if (!s->length || available < 4) {
+    if (!s->length) {
         return;
     }
-    size_t count = MIN((unsigned)available, s->length - s->offset);
-    s->offset += audio_be_write(s->backend, s->voice, s->pcm + s->offset, count & ~3U);
-    if (s->offset == s->length) {
+    bool enabled = s->chan[s->channel][0] & 1;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (s->offset < s->length && available >= 4) {
+        size_t count = MIN((unsigned)available, s->length - s->offset);
+        size_t wrote = audio_be_write(s->backend, s->voice, s->pcm + s->offset, count & ~3U);
+        if (!s->offset && wrote && enabled) {
+            s->play_end = MAX(now, s->play_end) +
+                          (int64_t)s->length * NANOSECONDS_PER_SECOND / (4 * s->voice_rate);
+        }
+        s->offset += wrote;
+    }
+    /* SDL drains in host time. Keep at most two mixer ticks of lead in guest time. */
+    if (s->offset == s->length && (!enabled || now + 20 * SCALE_MS >= s->play_end)) {
         s->length = 0;
-        if (s->chan[s->channel][0] & 1) {
+        if (enabled) {
             complete(s, s->channel, s->next);
         }
     }
@@ -91,26 +162,44 @@ static void close_audio(Notifier *notifier, void *data)
     audio_be_close_out(s->backend, s->voice);
 }
 
-bool medianav_dma_tx(MediaNavDma *s, bool enable)
+static void start_voice(void *opaque)
 {
-    if (enable && !s->voice) {
-        /* shortcut: use the observed CE output format until other rates are measured. */
-        const audsettings format = {48000, 2, AUDIO_FORMAT_S16, false};
+    MediaNavDma *s = opaque;
+    if (!s->tx_rate || (s->voice && audio_be_is_active_out(s->backend, s->voice))) {
+        return;
+    }
+    if (!s->backend) {
         s->backend = audio_get_default_audio_be(&error_fatal);
-        s->voice = audio_be_open_out(s->backend, NULL, "PSC2", s, play, &format);
-        if (!s->voice) {
-            error_report("Could not open PSC2 playback");
-            return false;
-        }
         /* Closing the voice finalizes the WAV header on QEMU exit. */
         s->cleanup.notify = close_audio;
         qemu_add_exit_notifier(&s->cleanup);
     }
-    s->tx = enable;
-    if (enable) {
-        audio_be_set_active_out(s->backend, s->voice, true);
+    const audsettings format = {s->tx_rate, 2, AUDIO_FORMAT_S16, false};
+    s->voice = audio_be_open_out(s->backend, s->voice, "PSC2", s, play, &format);
+    if (!s->voice) {
+        error_report("Could not open PSC2 playback at %u Hz", s->tx_rate);
+        qemu_system_shutdown_request_with_code(SHUTDOWN_CAUSE_GUEST_SHUTDOWN, 2);
+        return;
     }
-    return true;
+    s->voice_rate = s->tx_rate;
+    audio_be_set_active_out(s->backend, s->voice, true);
+}
+
+void medianav_dma_tx(MediaNavDma *s, unsigned rate)
+{
+    /* A cancelled tail can drain only at its original rate. */
+    if (rate && rate != s->voice_rate && s->length && !(s->chan[s->channel][0] & 1)) {
+        s->length = 0;
+    }
+    /* While paused, keep the remaining time on the current descriptor. */
+    if (!rate && s->tx_rate) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        s->play_end = s->length ? MAX(s->play_end - now, 0) : 0;
+    } else if (rate && !s->tx_rate && s->play_end) {
+        s->play_end += qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    }
+    s->tx_rate = rate;
+    start_voice(s);
 }
 
 /* The CE driver alternates descriptors. Complete one per acknowledged IRQ. */
@@ -119,7 +208,8 @@ static bool dma_request(MediaNavDma *s, unsigned channel)
     uint32_t *ch = s->chan[channel];
     uint32_t address = s->cursor[channel];
     if (!(ch[0] & 1) || (s->ddma[1] & (1U << channel)) ||
-        (s->length && s->channel == channel)) {
+        (s->length && s->channel == channel) ||
+        (s->rx_length && s->rx_channel == channel)) {
         return true;
     }
     if (address > s->ram_size - 32 || (address & 31)) {
@@ -139,7 +229,19 @@ static bool dma_request(MediaNavDma *s, unsigned channel)
     if (next >= (s->ram_size >> 5) || !length || length > s->ram_size) {
         return false;
     }
-    if (cmd == TO_PSC2 && dest == PSC2_TX) {
+    if (cmd == FROM_PSC2 && source == PSC2_DATA) {
+        if (s->rx_length || (length & 3) || length > sizeof(s->pcm) ||
+            dest > s->ram_size - length) {
+            return false;
+        }
+        s->rx_channel = channel;
+        s->rx_dest = dest;
+        s->rx_length = length;
+        s->rx_next = next;
+        medianav_dma_rx(s, s->rx_rate);
+        return true;
+    }
+    if (cmd == TO_PSC2 && dest == PSC2_DATA) {
         /* A new transmitter can replace the tail of a cancelled channel. */
         if ((s->length && (s->chan[s->channel][0] & 1)) ||
             (length & 3) || length > sizeof(s->pcm) || source > s->ram_size - length) {
@@ -218,6 +320,13 @@ bool medianav_dma_write(MediaNavDma *s, uint64_t addr, uint32_t value)
             ch[(addr & 255) / 4] = value;
             if (!(ch[0] & 1) || (addr & 255) == 4) {
                 s->cursor[n] = ch[1];
+                if (n == s->channel) {
+                    s->play_end = 0;
+                }
+                if (n == s->rx_channel && s->rx_length) {
+                    timer_del(s->capture);
+                    s->rx_length = 0;
+                }
             }
             return true;
         case 0x0c:

@@ -30,7 +30,7 @@ ORIGINAL = b"\x5a" * 512
 WORDS = ((0, 0x12345678), (4, 0xA5C3F00F), (256, 0xDEADBEEF), (508, 0x0BADCAFE))
 
 
-def guest(unsupported=False):
+def guest(unsupported=None, *, mic_tone=False, buffered=False):
     # The board loads the raw image at 0x80100000 and enters at +4.
     code = [0]
     zero, t0, t1, t2 = 0, 8, 9, 10
@@ -58,9 +58,84 @@ def guest(unsupported=False):
         insn(0x04, t1, zero, -3)  # beq back to the load
         code.append(0)
 
-    if unsupported:
+    def frames(count):
+        load(t0, 0xB5000000)
+        for _ in range(count):
+            store(0x48, 3)
+            wait_bit(0x48)
+
+    def check(offset, value):
+        insn(0x23, t0, t1, offset)
+        expect(value)
+
+    def report(message):
+        load(t0, 0xB0102000)  # UART2
+        store(0x100, 3)
+        for byte in message:
+            store(4, byte)
+
+    if buffered:
+        # Downsample 48 kHz to an 8 kHz sink, then switch to native 8 kHz.
+        # Both descriptors fit the empty host ring, but the second spans 128 ms.
+        for action in ("downsample", "play", "pause", "disable", "repoint"):
+            report(f"TX {action}\n".encode())
+            cfg = 0xF41D34F0 if action == "downsample" else 0xF42C74F0
+            load(t0, 0xA0200000)
+            for offset, value in ((0, 0xBF251904), (4, 4096), (8, 0x202000),
+                                  (16, 0x10A0201C), (28, 0x200000 >> 5)):
+                store(offset, value)
+            load(t0, 0xB4002200)
+            store(4, 0x200000)
+            store(0, 9)
+            store(0x0C, 1)
+            load(t0, 0xB0A02000)
+            for offset, value in ((0, 3), (4, 3), (8, cfg), (0x10, 1)):
+                store(offset, value)
+            frames(2)  # 33 ms into the transfer
+            if action == "pause":
+                load(t0, 0xB0A02000)
+                store(0x10, 2)
+                frames(9)
+                load(t0, 0xB4002200)
+                check(0x10, 0)
+                load(t0, 0xB0A02000)
+                store(0x10, 1)
+            cancelled = action in ("disable", "repoint")
+            if cancelled:
+                load(t0, 0xB4002200)
+                if action == "disable":
+                    store(0, 8)
+                else:
+                    store(4, 0x200040)
+            for ticks, expected in ((3, action == "downsample"), (5, not cancelled)):
+                frames(ticks)  # 83 ms, then 167 ms of active time
+                load(t0, 0xB4002200)
+                check(0x10, expected)
+            store(0, 8)
+            store(0x10, 0)
+            load(t0, 0xA0200000)
+            check(0, 0xBF251904 if cancelled else 0x3F251904)
+            load(t0, 0xB0A02000)
+            store(0x10, 2)
+    elif unsupported == "lcd":
         load(t0, 0xB5000000)
         insn(0x23, t0, t1, 0)  # lw from the unsupported LCD offset zero
+    elif unsupported == "rate":
+        load(t0, 0xB0A02000)
+        store(0, 3)
+        store(4, 3)
+        store(8, 0xF41D14F0)  # unobserved 96 kHz configuration
+        store(0x10, 0x10)
+    elif unsupported == "capture":
+        load(t0, 0xA0200080)
+        store(0, 0xA7F51904)
+        store(4, 4096)
+        store(8, 0x10A0201C)
+        store(16, 0x0FFFFFFC)  # crosses the end of RAM
+        load(t0, 0xB4002300)
+        store(4, 0x200080)
+        store(0, 9)
+        store(0x0C, 1)
     else:
         # Map VA 0x40000000 to the first MiB of the media RAM bank.
         for reg, value in ((0, 0), (5, 0x001FE000), (10, 0x40000000),
@@ -156,8 +231,41 @@ def guest(unsupported=False):
             if channel == 3:
                 store(0, 8)
         load(t0, 0xB0A02000)
-        for offset, value in ((0, 3), (4, 3), (8, 0xF41D34F0), (0x10, 1)):
+        for offset, value in ((0, 3), (4, 3), (8, 0xF41D34F0), (0x10, 0x10)):
             store(offset, value)
+        # A cancelled RX transfer must leave its buffer, descriptor and IRQ alone.
+        load(t0, 0xA0200080)
+        for offset, value in ((0, 0xA7F51904), (4, 4096), (8, 0x10A0201C),
+                              (16, 0x203000), (28, 0x200080 >> 5)):
+            store(offset, value)
+        load(t0, 0xA0203000)
+        store(0, 0xDEADBEEF)
+        for stop in ("disable", "repoint", "pause"):
+            load(t0, 0xB4002300)
+            store(4, 0x200080)
+            store(0, 9)
+            store(0x0C, 1)
+            if stop == "disable":
+                store(0, 8)
+            elif stop == "repoint":
+                store(4, 0x2000C0)
+            else:
+                load(t0, 0xB0A02000)
+                store(0x10, 0x20)
+            frames(3)  # longer than 1024 stereo frames at 48 kHz
+            load(t0, 0xA0203000)
+            check(0, 0xDEADBEEF)
+            load(t0, 0xA0200080)
+            check(0, 0xA7F51904)
+            load(t0, 0xB4002300)
+            check(0x10, 0)
+
+        # Resume the same descriptor alongside TX. Busy flags are independent.
+        load(t0, 0xB0A02000)
+        store(0x10, 0x10)
+        check(0x14, 0x1323)
+        store(0x10, 1)
+        check(0x14, 0x1333)
         load(t0, 0xB4002200)
         for _ in range(2):
             wait_bit(0x10)
@@ -165,15 +273,51 @@ def guest(unsupported=False):
         store(0, 8)
         load(t0, 0xB0A02000)
         store(0x10, 2)
-        load(t0, 0xB5000000)
-        for _ in range(4):  # drain the QEMU audio backend before shutdown
-            store(0x48, 3)
-            wait_bit(0x48)
+        check(0x14, 0x1323)
+        load(t0, 0xB4002300)
+        wait_bit(0x10)
+        load(t0, 0xA0203000)
+        for index, value in ((0, 0x10002000), (24, 0x1000E000),
+                             (48, 0xF0002000), (72, 0xF000E000), (1023, 0xF0002000)):
+            check(index * 4, value if mic_tone else 0)
+        # Recycling the same descriptor must advance through the next 64 ms block.
+        for _ in range(3):
+            load(t0, 0xA0200080)
+            store(0, 0xA7F51904)
+            load(t0, 0xB4002300)
+            store(0x10, 0)
+            wait_bit(0x10)
+        store(0x10, 0)
+        store(0, 8)
+        load(t0, 0xB0A02000)
+        store(0x10, 0x20)
+        check(0x14, 0x1303)
+        load(t0, 0xA0203000)
+        check(0, 0x10102010 if mic_tone else 0)
+        frames(4)
 
-        load(t0, 0xB0102000)  # UART2
-        store(0x100, 3)
-        for byte in MARKER:
-            store(4, byte)
+        # A cancelled 8 kHz buffer must not play at the next stream's 48 kHz rate.
+        load(t0, 0xA0200000)
+        store(0, 0xBF251904)
+        load(t0, 0xB4002200)
+        store(4, 0x200000)
+        store(0, 9)
+        store(0x0C, 1)
+        load(t0, 0xB0A02000)
+        store(8, 0xF42C74F0)
+        store(0x10, 1)
+        load(t0, 0xB4002200)
+        store(0, 8)
+        load(t0, 0xB0A02000)
+        store(0x10, 2)
+        store(8, 0xF41D34F0)
+        store(0x10, 1)
+        frames(5)
+        load(t0, 0xB4002200)
+        check(0x10, 0)
+
+    if not unsupported:
+        report(MARKER)
 
     insn(0x04, zero, zero, -1)  # park until the host stops the VM
     code.append(0)
@@ -205,6 +349,8 @@ def capture(command, directory):
                 vm.kill()
                 vm.wait(timeout=TIMEOUT)
 
+
+def check_capture(directory):
     expected_pcm = bytearray(512)
     for offset, value in WORDS:
         struct.pack_into("<I", expected_pcm, offset, value)
@@ -216,6 +362,8 @@ def capture(command, directory):
 
     header = f"P6\n{WIDTH} {HEIGHT}\n255\n".encode()
     image = (directory / "screen.ppm").read_bytes()
+    (directory / "screen.ppm").unlink()
+    (directory / "sound.wav").unlink()
     if not image.startswith(header) or len(image) != len(header) + WIDTH * HEIGHT * 3:
         raise RuntimeError("Expected an 800x480 RGB screendump")
     for x, y, _, expected in (*PIXELS, (1, 1, 0, bytes(3))):
@@ -238,9 +386,14 @@ def main(executable):
             image.seek(SECTOR * 512)
             image.write(ORIGINAL)
         drive = "if=sd,file=synthetic.img,format=raw"
-        kernel.write_bytes(guest())
-        capture(command + ["-drive", drive + ",snapshot=on", "-audio",
-                           "wav,path=sound.wav,out.frequency=48000"], directory)
+        for mic_tone in (False, True):
+            kernel.write_bytes(guest(mic_tone=mic_tone))
+            machine = ["-M", "mic-tone=on"] if mic_tone else []
+            capture(command + machine + ["-drive", drive + ",snapshot=on", "-audio",
+                                         "wav,path=sound.wav,out.frequency=48000"], directory)
+            check_capture(directory)
+        kernel.write_bytes(guest(buffered=True))
+        capture(command + ["-audio", "none,out.frequency=8000"], directory)
         with disk.open("rb") as image:
             image.seek(SECTOR * 512)
             if image.read(512) != ORIGINAL:
@@ -249,13 +402,16 @@ def main(executable):
                                 cwd=directory, capture_output=True, timeout=TIMEOUT)
         if result.returncode != 1 or b"snapshot=on" not in result.stderr:
             raise RuntimeError(f"Writable drive exited {result.returncode}: {result.stderr!r}")
-        kernel.write_bytes(guest(unsupported=True))
-        result = subprocess.run(command + ["-monitor", "none"],
-                                capture_output=True, timeout=TIMEOUT)
-        if result.returncode != 2 or b"unmodelled read32 at 0x15000000" not in result.stderr:
-            raise RuntimeError(f"Unsupported MMIO exited {result.returncode}: {result.stderr!r}")
+        for case, operation in (("lcd", b"read32 at 0x15000000"),
+                                ("rate", b"write32 at 0x10a02010"),
+                                ("capture", b"write32 at 0x1400230c")):
+            kernel.write_bytes(guest(unsupported=case))
+            result = subprocess.run(command + ["-monitor", "none"],
+                                    capture_output=True, timeout=TIMEOUT)
+            if result.returncode != 2 or b"unmodelled " + operation not in result.stderr:
+                raise RuntimeError(f"Unexpected {case} exit {result.returncode}: {result.stderr!r}")
     print("PASS: UART2, LCD refresh IRQ, RGB565 screendump, eMMC snapshot "
-          "round-trip, stereo PCM via chained DMA and unsupported MMIO")
+          "round-trip, duplex PCM, playback pacing, capture cancellation, silence, tones and unsupported MMIO")
 
 
 if __name__ == "__main__":

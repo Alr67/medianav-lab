@@ -15,7 +15,7 @@ EXPORTS := lab_reset lab_set_player lab_tap lab_volume web_pixels web_control
 
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-desktop test-boot test-usb \
-        test-storage test-audio test-player test-player-h264 test-media test-media-sdl
+        test-storage test-audio test-mic test-player test-player-h264 test-media test-media-sdl
 test: build/ui-test
 	./build/ui-test
 	$(PYTHON) -B -m unittest discover -s rom -v
@@ -46,16 +46,21 @@ test-web: web
 wince: build/medianav.exe
 
 build/libcoredll.a: $(WINCE_SDK)/defs/coredll.def
-build/libwaveout.a: tests/waveout.def
+build/libwave.a: tests/wave.def
 
-build/libcoredll.a build/libwaveout.a: | build
+build/libcoredll.a build/libwave.a: | build
 	"$(RETRO)/bin/llvm-dlltool" -m r4000 -d $< -l $@
 
 build/medianav.exe: $(APP) $(HEADERS) platform/wince/main.c
 build/storage-check.exe: tests/storage_wince.c
-build/audio-check.exe: tests/audio_wince.c build/libwaveout.a
+build/audio-check.exe: tests/audio_wince.c tests/include/windows.h build/libwave.a
+build/mic-check.exe: tests/mic_wince.c tests/include/windows.h tests/include/string.h \
+                     tests/include/stdio.h tests/include/stdlib.h build/libwave.a \
+                     $(AA)/core/aa.h $(AA)/platform/windows/win.h $(AA)/platform/windows/audio.c \
+                     $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h
+build/mic-check.exe: CFLAGS_LAB += -Itests/include -I$(AA)/core -I$(AA)/platform/windows
 
-build/medianav.exe build/storage-check.exe build/audio-check.exe: build/libcoredll.a Makefile
+build/medianav.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe: build/libcoredll.a Makefile
 	"$(RETRO)/bin/clang" -target mipsel-pc-wince6.0-gnu -march=mips2 \
 	    $(CFLAGS_LAB) -ffreestanding -fno-builtin -nostdlib -fuse-ld=lld \
 	    $(filter %.c %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp -o $@
@@ -113,8 +118,9 @@ test-player test-player-h264:
 
 test-storage: build/storage-check.exe
 test-audio: build/audio-check.exe
+test-mic: build/mic-check.exe
 
-test-storage test-audio:
+test-storage test-audio test-mic:
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" "$(@:test-%=%)"
 

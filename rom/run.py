@@ -63,7 +63,7 @@ def make_demo(directory: Path, program: Path | None = None, *, player: Path | No
 
 def board_command(qemu: Path, kernel: Path, disk: Path | None, display: bool,
                   *, desktop: bool = False, usb: Path | None = None,
-                  audio: str = "none") -> list[str]:
+                  audio: str = "none", mic_tone: bool = False) -> list[str]:
     """Build the QEMU argument list. Guest writes to disk are always discarded."""
     clock = "shift=1"
     if audio == "sdl":
@@ -71,7 +71,8 @@ def board_command(qemu: Path, kernel: Path, disk: Path | None, display: bool,
         clock += ",align=on"
         audio += ",out.buffer-length=10667"
     command = [
-        str(qemu.resolve()), "-M", "medianav", "-no-user-config", "-nodefaults",
+        str(qemu.resolve()), "-M", "medianav,mic-tone=on" if mic_tone else "medianav",
+        "-no-user-config", "-nodefaults",
         "-display", "sdl" if display else "none", "-monitor", "none", "-serial", "none",
         "-nic", "none", "-no-reboot", "-kernel", str(kernel.resolve()),
         "-icount", clock, "-audio", f"{audio},out.frequency=48000",
@@ -126,7 +127,8 @@ def boot(args) -> int:
         kernel.write_bytes(data)
         disk = make_demo(Path(scratch), player=args.player) if args.demo else args.disk
         command = board_command(qemu, kernel, disk, args.display, desktop=args.desktop,
-                                usb=args.usb, audio="sdl" if args.sound else "none")
+                                usb=args.usb, audio="sdl" if args.sound else "none",
+                                mic_tone=args.mic_tone)
         started = time.monotonic()
         try:
             status = subprocess.run(
@@ -178,6 +180,8 @@ def main(argv=None) -> int:
                      help="ask the CE kernel to start Explorer using its ULC2 boot flag")
     sub.add_argument("--display", action="store_true", help="open an SDL window")
     sub.add_argument("--sound", action="store_true", help="play PSC2 audio through SDL (default muted)")
+    sub.add_argument("--mic-tone", action="store_true",
+                     help="feed synthetic tones to CE capture (default silence, no host microphone)")
     sub.add_argument("--seconds", type=time_limit, metavar="N",
                      help="stop QEMU after this many seconds (exit status 124)")
     sub.add_argument("--qemu", type=Path, metavar="PATH", default=ROOT / "build/qemu/qemu-system-mipsel",

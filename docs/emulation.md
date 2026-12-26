@@ -29,6 +29,18 @@ The [reader](../rom/nkbin.py) checks record sums, boundaries, overlaps, CE metad
 
 A software update (`.lgu`), a CE image (`NK.bin`) and a raw storage image are different inputs. The [9.1.3 software inventory](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/docs/firmware-9.1.3.md) places the main LG applications on a separate filesystem. The system tests exercise Explorer, the lab applications and a separately built [SnurkPlayer](development.md#play-video-through-windows-ce).
 
+### What the original launcher needs
+
+On the synthetic eMMC, ULC first ran a diagnostic program placed at `\Storage Card\System\UpgradeManager.exe`. The process reported its own path through the CE API. With only diagnostic programs named `AppMain.exe` and `MicomManager.exe`, ULC logged `Launching failed [0x00000002]`. Adding a zero-byte `UpgradeManager.exe` changed the error to `0x00000570`. No second launch was observed within 30 seconds of boot when the diagnostic program returned. The original manager's behaviour remains unknown.
+
+For an authorized raw backup, inspect a **private copy** with `sfdisk --json private/emmc.img`. On each FAT partition, multiply the starting sector by the reported sector size and use that byte offset with mtools. For example, the lab partition starts at sector 2048 with 512-byte sectors.
+
+```sh
+mdir -i private/emmc.img@@1048576 ::/System
+```
+
+Look for the three names above and their resources. Keep listings and UART logs private. If the image and its programs are trusted, the [boot options](#choose-a-boot-path) include a disposable overlay for the whole disk. Other partition layouts, application dependencies and communication with the vehicle controller remain unverified.
+
 ## Build the emulator
 
 Tested on x86-64 Linux. You need a C build toolchain, GNU tar, xz, GNU sed, coreutils, curl, pkg-config, Ninja, Python with venv, pip, setuptools and wheel, and development packages for GLib, zlib, libfdt and Pixman. Install SDL2 development files **before** building for a graphical window and host audio. The script selects a headless build if `pkg-config --exists sdl2` fails.
@@ -52,7 +64,7 @@ export PIP_FIND_LINKS="$PWD/build/wheels"
 rom/build-qemu.sh build/qemu-11.1.4.tar.xz
 ```
 
-The synthetic board test needs no firmware. It prints `PASS` after verifying UART output, LCD interrupts, RGB565 scanout, a DMA sector write and read, preservation of the original sector, chained DMA audio output, rejection of a writable eMMC and termination on an unsupported register.
+The synthetic board test needs no firmware. It verifies UART output, LCD interrupts, RGB565 scanout, an eMMC snapshot round-trip and simultaneous playback and capture. It checks silence, test tones, cancellation before a pending DMA write and playback timing with an 8 kHz output buffer. A writable eMMC, an invalid capture destination, an unknown audio clock and an unsupported register must all fail.
 
 ## Choose a boot path
 
@@ -61,6 +73,7 @@ The synthetic board test needs no firmware. It prints `PASS` after verifying UAR
 | `--desktop --display` | The CE desktop with **My Device** and **Recycle Bin**. No disk or compiler for Windows CE is required. |
 | `--desktop --usb private/stick.img --display` | A raw USB image appears as **MD** under **My Device** after enumeration. The USB device is read-only. |
 | `--desktop --usb private/stick.img --display --sound` | Enable the primary stereo output through SDL. Start at low host volume. The default is muted. |
+| `--mic-tone` | Feed a synthetic 1 kHz left and 500 Hz right signal to CE recording programs. The default input is silence. Neither mode opens the host microphone. |
 | `--demo --display` | The original ULC launcher starts the lab dashboard from a synthetic eMMC. Build [the Windows CE app](development.md#build-the-windows-ce-app) first. |
 | `--demo --player private/SnurkPlayer.exe --usb build/media.img --display` | The dashboard launches a separate player from the eMMC. [Build the app and video stick](development.md#launch-the-player-from-the-dashboard) first. |
 | `--disk private/emmc.img --display` | The guest sees a disposable overlay over an existing **raw whole-disk file**. Only a synthetic 4 GiB layout has been tested. |
@@ -86,6 +99,7 @@ make test-boot IMAGE=private/NK.bin
 make test-usb IMAGE=private/NK.bin
 make test-storage IMAGE=private/NK.bin
 make test-audio IMAGE=private/NK.bin
+make test-mic IMAGE=private/NK.bin
 ```
 
 | Check | Additional tools | Evidence |
@@ -94,7 +108,8 @@ make test-audio IMAGE=private/NK.bin
 | `test-boot` | [Windows CE and web toolchains](development.md), Node.js, sfdisk, mtools | LG launcher starts the demo. Fourteen whole-screen captures match the WebAssembly reference across 13 taps. |
 | `test-usb` | Same as `test-boot` except sfdisk | Explorer opens **MD** on a temporary read-only USB image and launches `Lab.exe`. The same 14 frames match and **Quitter** returns to Explorer. |
 | `test-storage` | Windows CE toolchain, sfdisk, mtools | A CE program creates, writes, flushes, closes, reopens and verifies a 4 KiB file. The base disk's full SHA-256 is unchanged after exit. |
-| `test-audio` | Windows CE toolchain, sfdisk, mtools | CE queues stereo PCM on device zero. QEMU captures 24,000 frames at 48 kHz. The test checks the sign of every sample against the 1 kHz left and 500 Hz right signals. |
+| `test-audio` | Windows CE toolchain, sfdisk, mtools | Nine half-second waveOut clips. The test checks every channel sign at 48 kHz, the pitch after rate changes, mono duplication and total duration. |
+| `test-mic` | Same as `test-audio` and the [Android Auto source checkout](development.md#check-android-auto-components) | The upstream audio thread plays a synthetic speech clip and captures 48 kHz mono through CE. The test checks the resulting 16 kHz blocks, timing, continuity, both input tones and 400 Hz output. |
 | [`test-player` and `test-player-h264`](development.md#play-video-through-windows-ce) | External player, GStreamer, mtools and optionally x264 | Video starts over USB, pauses, resumes and closes. The AVI test measures both audio channels. |
 | [`test-media` and `test-media-sdl`](development.md#verify-playback-and-removal) | `test-boot` tools, external player, GStreamer and x264. SDL2 for the second test. | The CE dashboard launches both videos, handles removal and reinsertion, and returns to the same screen. |
 
@@ -109,12 +124,18 @@ The [board](../rom/medianav.c) hands control directly to the kernel. The firmwar
 | [Display](../rom/display.c) | `0x15000000`, one 800 × 480 RGB565 window, virtual refresh interrupt | Other modes blank the output. Mali initialization is partial. No GPU rendering, video accelerator or camera overlays. |
 | [Touch](../rom/touch.c) | PSC3 at `0x10a03000`, 12-bit samples consistent with a [MAX11803](https://www.analog.com/en/products/max11803.html), interrupt 67 | Empirical single-pointer calibration for this image. GPIO 35 is held high. |
 | [Storage](../rom/storage.c) | SD0 at `0x10600000`, [DMA](../rom/dma.c) channels at `0x14002000`, controller at `0x14003000` | Observed descriptor formats and order, 512-byte blocks, transfers up to 16 KiB per descriptor |
-| [Audio](../rom/dma.c) | PSC2 TX at `0x10a0201c`, descriptor DMA, interrupt 75. QEMU accepts 48 kHz stereo S16LE samples. | Fixed format, up to 4 KiB per descriptor. No capture, other output device, analogue codec or vehicle amplifier. |
+| [Audio](../rom/dma.c) | PSC2 TX and RX at `0x10a0201c`, descriptor DMA, interrupt 75. CE uses stereo S16LE on the bus. | Up to 4 KiB per descriptor. Synthetic input only. No second device, analogue codec or vehicle amplifier. |
 | USB | EHCI at `0x14020000`, OHCI at `0x14020400` and `0x14020800`, configuration at `0x14021000` | A QEMU USB mass-storage device has been exercised. Device mode reports no cable. No phone or host USB passthrough. |
 | Other peripherals | Partial configuration registers for the serial controllers, clocks and media devices | No tuner, Bluetooth calls, live CAN or steering wheel inputs |
 
-The audio model uses the PSC2 configuration observed during CE startup and the TX descriptor emitted by a waveOut call. The [Linux Alchemy controller definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_psc.h) and [descriptor definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_dbdma.h) help identify the registers. Once a channel stops, the backend can finish the last local PCM copy without writing to guest memory. The WAV tests check the digital output. Speaker wiring, mixer routing and the physical volume scale remain unknown.
+### Audio clocks and capture
 
-The `--sound` path uses [QEMU clock alignment](https://www.qemu.org/docs/master/system/invocation.html) and requests 512 [SDL sample frames](https://wiki.libsdl.org/SDL2/SDL_OpenAudioDevice) at 48 kHz. With the default buffer on this host the audio clock fell behind and the AVI picture could freeze after pause. QEMU may report that the guest is running late, especially on a busy host. WAV capture and muted runs use the original virtual clock.
+The [Linux Alchemy controller definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_psc.h) and [descriptor definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_dbdma.h) help identify the registers. The board recognizes the settings observed for 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000 Hz. QEMU resamples playback to 48 kHz. Stopping a channel can leave one local PCM copy to drain. Closing and reopening immediately can cut the queued tail.
+
+At 48 kHz the synthetic tones include a small DC offset. It increases by 16 sample units every 3072 frames and resets after 64 blocks. Both channels carry the same offset so the microphone test can detect a dropped or repeated block after mono mixing and filtering.
+
+CE's first open stream on device zero selects the shared PSC2 clock in this image. With 48 kHz capture opened first, 16 kHz speech playback still has the expected pitch. In the reverse order, a requested 48 kHz input delivers 3072 samples about every 192 ms instead of 64 ms. This can triple the pitch when a program assumes 48 kHz. The result is specific to this guest and model. Speaker wiring, microphone routing and the physical volume scale remain unknown.
+
+The `--sound` path uses [QEMU clock alignment](https://www.qemu.org/docs/master/system/invocation.html) and requests 512 [SDL sample frames](https://wiki.libsdl.org/SDL2/SDL_OpenAudioDevice) at 48 kHz. With the default buffer on this host the audio clock fell behind and the AVI picture could freeze after pause. The DMA controller limits playback completion to at most 20 ms ahead of the virtual sample clock, even when SDL consumes the entire buffer early. A slow host can still produce audible gaps or a warning that the guest is running late. WAV capture and muted runs use the original virtual clock.
 
 Virtual instruction time is independent of physical performance. Passing a regression test here cannot establish camera priority, recovery after power loss, driving safety or timing on a particular head unit.
