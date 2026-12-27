@@ -33,7 +33,13 @@ The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts 
 
 ## Try phone projection
 
-The [wired projection demo](docs/projection.md) pairs a simulated phone with the Android Auto core inside Windows CE. With the optional dependencies installed, run `make demo-projection IMAGE=private/NK.bin`. Choose **Voir le poste → Radio → FM 103,2**, then **Android Auto** to resume the same session. Choose **Simuler la coupure** as often as you like. Each time the phone reconnects, look for **De retour !**. Choose **Terminer** to return to the selected preset.
+The [wired projection demo](docs/projection.md) pairs a simulated phone with the Android Auto core inside Windows CE. With the optional dependencies installed, run `make demo-projection IMAGE=private/NK.bin`.
+
+1. Choose **Voir le poste → Radio → FM 103,2**. The top bar shows **Connecté** on every tab. Tap **Reprendre** to return to the phone.
+2. Choose **Terminer la session**. The radio keeps the selected preset. Tap **Relancer** in the top bar to start a new session without unplugging the phone.
+3. Try **Simuler la coupure** to test automatic reconnection. Look for **De retour !**. To finish, choose **Voir le poste → Quitter**.
+
+![Windows CE showing a connected phone with Reprendre, radio, navigation and volume controls](docs/projection-dashboard.png)
 
 The phone sends the lab's own test screens and tone. This exercises the virtual USB cable, video decoder, touch and audio. It does not run Google apps or connect to a real phone.
 

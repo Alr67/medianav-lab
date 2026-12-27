@@ -25,6 +25,9 @@ static HWAVEOUT outputs[3];
 static DWORD gain;
 static HANDLE wake, closing, worker, controller, active;
 static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
+/* The port watcher owns the link. Only a live session can own video focus. */
+static enum LabPhone link = LAB_PHONE_UNPLUGGED;
+static int relaunch;
 static unsigned short frames[2][AA_WIDTH * AA_HEIGHT];
 static int front, displayed, pressed, night;
 static unsigned phone_keys;
@@ -213,7 +216,7 @@ int projection_draw(unsigned short *pixels)
         memcpy(pixels, frames[front], sizeof(frames[front]));
     else
         lab_set_phone(pending.resume || view == WAITING ? LAB_PHONE_WAITING : view == NATIVE ? LAB_PHONE_READY :
-                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE, phone_keys, playback);
+                      view == RETRY ? LAB_PHONE_RETRY : relaunch ? LAB_PHONE_DETECTING : link, phone_keys, playback);
     LeaveCriticalSection(&ui);
     return displayed;
 }
@@ -312,7 +315,11 @@ void projection_action(enum LabAction action)
     DWORD now = GetTickCount();
     int can_queue = slot < PHONE_KEY_COUNT && (phone_keys & (1u << slot)) &&
                     (!pending.key || now - pending.key_at >= 1000);
-    if ((view == NATIVE || view == RETRY) && !pending.resume && (action == LAB_RESUME_PHONE || can_queue)) {
+    if (action == LAB_RELAUNCH_PHONE && view == OFF &&
+        (link == LAB_PHONE_ENDED || link == LAB_PHONE_INTERRUPTED)) {
+        relaunch = 1;
+        lab_set_phone(LAB_PHONE_DETECTING, 0, LAB_UNREPORTED);
+    } else if ((view == NATIVE || view == RETRY) && !pending.resume && (action == LAB_RESUME_PHONE || can_queue)) {
         if (action != LAB_RESUME_PHONE) {
             pending.key = slot + 1;
             pending.key_at = now;
@@ -346,7 +353,7 @@ static BOOL release_port(void)
     return ok;
 }
 
-static BOOL session(HANDLE device, wait_state *state)
+static BOOL session(HANDLE device, wait_state *state, enum LabPhone *after)
 {
     static BYTE input[EHCI_BULK_MAX];
     DWORD error = 0;
@@ -357,6 +364,7 @@ static BOOL session(HANDLE device, wait_state *state)
     int dark = night;
     pending = (struct Controls){0};
     LeaveCriticalSection(&ui);
+    NKDbgPrintfW(L"LAB projection session start\n");
     aa_start();
     aa_night(dark);
     core_unlock();
@@ -376,6 +384,8 @@ static BOOL session(HANDLE device, wait_state *state)
             break;
         }
         if (stop) {
+            if (result == AA_BYE)
+                *after = LAB_PHONE_ENDED;
             NKDbgPrintfW(L"LAB projection session %d\n", result);
             break;
         }
@@ -391,6 +401,9 @@ static BOOL session(HANDLE device, wait_state *state)
     plat_mic(0);
     if (!audio_session_end())
         failed = 1;
+    EnterCriticalSection(&ui);
+    link = error == ERROR_DEVICE_NOT_CONNECTED ? LAB_PHONE_UNPLUGGED : *after;
+    LeaveCriticalSection(&ui);
     plat_show(0);
     ok = ok && !failed && !aa_damaged && !aa_mended;
     core_unlock();
@@ -400,6 +413,7 @@ static BOOL session(HANDLE device, wait_state *state)
 static BOOL watch_port(HANDLE dev)
 {
     wait_state state = {0};
+    enum LabPhone after = LAB_PHONE_INTERRUPTED;
     int ready = 0, storage = 0;
     DWORD status;
     while ((status = WaitForSingleObject(closing, 250)) == WAIT_TIMEOUT) {
@@ -414,7 +428,22 @@ static BOOL watch_port(HANDLE dev)
             NKDbgPrintfW(L"LAB projection storage OK\n");
             storage = 1;
         }
+        EnterCriticalSection(&ui);
+        /* A tap re-arms detection once, including the full storage mount delay. */
+        if (relaunch && plugged && !stick)
+            state = (wait_state){0};
+        relaunch = 0;
+        /* A quick device swap can keep state.used set after the mount is gone. */
+        if (stick || !plugged)
+            after = LAB_PHONE_INTERRUPTED;
         int start = wait_step(&state, plugged, stick, GetTickCount());
+        enum LabPhone next = stick ? LAB_PHONE_STORAGE : !plugged ? LAB_PHONE_UNPLUGGED :
+                             start ? LAB_PHONE_CONNECTING : state.used ? after : LAB_PHONE_DETECTING;
+        int changed = link != next;
+        link = next;
+        LeaveCriticalSection(&ui);
+        if (changed)
+            show(OFF);
         int idle = !plugged && !stick && !state.used;
         if (idle && !ready)
             NKDbgPrintfW(L"LAB AAU attach peer\n");
@@ -434,12 +463,13 @@ static BOOL watch_port(HANDLE dev)
         if (!started)
             return FALSE;
         NKDbgPrintfW(L"LAB projection connecting\n");
+        after = LAB_PHONE_INTERRUPTED;
         int result = connect_accessory(dev, 5000);
         if (result != EHCI_OK) {
             NKDbgPrintfW(L"LAB projection connect error %d\n", result);
             if (!release_port())
                 return FALSE;
-        } else if (!session(dev, &state)) {
+        } else if (!session(dev, &state, &after)) {
             return FALSE;
         }
     }
@@ -465,6 +495,15 @@ static BOOL load_pem(const wchar_t *path, char *buffer)
     return TRUE;
 }
 
+static void unavailable(void)
+{
+    EnterCriticalSection(&ui);
+    link = LAB_PHONE_ERROR;
+    relaunch = 0;
+    LeaveCriticalSection(&ui);
+    show(OFF);
+}
+
 static DWORD run(void *unused)
 {
     static char certificate[4096], key[4096];
@@ -474,6 +513,7 @@ static DWORD run(void *unused)
         !load_pem(L"\\Storage Card\\System\\unit.key", key) || aa_init(certificate, key)) {
         NKDbgPrintfW(L"LAB projection FAIL init\n");
         video_close(decoder);
+        unavailable();
         return 1;
     }
     audio_mic_event = microphone;
@@ -482,6 +522,7 @@ static DWORD run(void *unused)
     video_close(decoder);
     if (!ok) {
         NKDbgPrintfW(L"LAB projection FAIL session or handback\n");
+        unavailable();
         return 1;
     }
     NKDbgPrintfW(L"LAB projection released\n");

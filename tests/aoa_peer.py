@@ -12,6 +12,8 @@ another receives.
 
 For any number of attaches, use phone_guest and connect a new Phone(path=...)
 before each device_add.
+A device may also stay attached: add usb_device() once, then connect one Phone(path=...)
+per session.
 
 Run as a script with QEMU and build/ehci.bin to check the bridge without CE.
 """
@@ -40,6 +42,12 @@ def phone_guest(command, directory, log):
     channel = "socket,id=phone,server=on,wait=off,path=" + path.replace(",", ",,")
     with log.open("wb") as stream, qmp_guest(command + ["-chardev", channel], directory, stream) as vm:
         yield vm, path
+
+
+def usb_device(name="phone", negotiate=True):
+    """Arguments for rpc(vm, "device_add", **...), usable before any socket opens."""
+    return {"driver": "usb-lab-aoa", "chardev": name, "bus": "usb-bus.0",
+            "port": "1", "id": "peer", "negotiate": negotiate}
 
 
 class Phone:
@@ -83,8 +91,7 @@ class Phone:
 
     def device(self, negotiate=True):
         """Arguments for rpc(vm, "device_add", **...)."""
-        return {"driver": "usb-lab-aoa", "chardev": self.name, "bus": "usb-bus.0",
-                "port": "1", "id": "peer", "negotiate": negotiate}
+        return usb_device(self.name, negotiate)
 
     def _wait(self, deadline, write=False):
         sockets = [self.socket]

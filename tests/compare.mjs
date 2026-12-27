@@ -47,11 +47,16 @@ if (process.argv[2] === "--reference") {
   process.exit(0);
 }
 if (process.argv[2] === "--projection") {
-  const home = screenDigest(nextFrame(null));
+  lab.lab_reset();
   function withPhone(status, keys = 0, playback = 0) {
     lab.lab_set_phone(status, keys, playback);
     return screenDigest(frame());
   }
+  // LabPhone in app/lab.h. Keep the empty port distinct from a build without projection.
+  const [unplugged, detecting, connecting, ended, interrupted, storage] = [4, 5, 6, 7, 8, 9];
+  const states = [unplugged, detecting, connecting, ended, interrupted, storage].map(s => withPhone(s));
+  assert.equal(new Set(states).size, states.length);
+  const [empty, scanning, home, finished, lost, stick] = states;
   const ready = withPhone(1);
   const navReady = withPhone(1, 8);
   assert.notEqual(navReady, ready);
@@ -62,8 +67,10 @@ if (process.argv[2] === "--projection") {
   const muted = screenDigest(nextFrame([702, 195]));
   assert.equal(lab.lab_volume(), 0);
   assert.equal(screenDigest(nextFrame([702, 195])), steps.at(-1).sha256);
-  const waiting = withPhone(2), retry = withPhone(3), radio = withPhone(0);
+  const waiting = withPhone(2), retry = withPhone(3);
+  const connectingRadio = withPhone(connecting), lostRadio = withPhone(interrupted), radio = withPhone(unplugged);
   const preset = screenDigest(nextFrame([400, 300]));
+  const lostPreset = withPhone(interrupted), finishedPreset = withPhone(ended), stickPreset = withPhone(storage);
   const connectedPreset = withPhone(1);
   const noKeys = screenDigest(nextFrame([460, 430]));
   assert.equal(withPhone(1, 8), noKeys);
@@ -74,7 +81,9 @@ if (process.argv[2] === "--projection") {
   const navDay = withPhone(1, 15, 1);
   const navWaiting = withPhone(2, 15);
   assert.equal(new Set([noKeys, nextOnly, media, stopped, playing, paused, playingOnly]).size, 7);
-  console.log(JSON.stringify({ home, ready, navReady, navDay, navWaiting, steps, muted, waiting, retry, radio, preset, connectedPreset,
+  console.log(JSON.stringify({ home, empty, scanning, finished, lost, stick, ready, navReady, navDay, navWaiting,
+                               steps, muted, waiting, retry, radio, connectingRadio, lostRadio, preset, lostPreset,
+                               finishedPreset, stickPreset, connectedPreset,
                                noKeys, nextOnly, media, stopped, playing, paused, playingOnly }));
   process.exit(0);
 }

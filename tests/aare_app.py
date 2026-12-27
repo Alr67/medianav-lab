@@ -5,23 +5,23 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from hashlib import sha256
-from itertools import count
 import os
 from pathlib import Path
-import select
 import socket
 import ssl
 import subprocess
-import sys
 import tempfile
 import threading
 
 from aa_phone import certificate
 from aausb import prepare_guest
-from aoa_peer import FRAME_MAX, Phone, phone_guest
+from aoa_peer import FRAME_MAX, Phone, phone_guest, usb_device
 from boot import rpc, wait_uart
 from phone_demo import allow_window_close
 from run import ROOT, board_command, install_exit_handlers
+
+# CE prints this after each accessory reset, just before it starts the protocol.
+SESSION = b"LAB projection session start\n"
 
 
 @contextmanager
@@ -72,9 +72,13 @@ def relay(phone, app):
         sender = pool.submit(to_app)
         try:
             received = False
-            while data := app.recv(FRAME_MAX):
-                phone.send_frame(data)
-                received = True
+            try:
+                while data := app.recv(FRAME_MAX):
+                    phone.send_frame(data)
+                    received = True
+            except ConnectionResetError:
+                if received:
+                    raise  # Without any reply, this is ADB refusing an offline server.
             return received
         finally:
             stopped.set()
@@ -83,25 +87,22 @@ def relay(phone, app):
             sender.result()
 
 
-def project(vm, log, usb, path, attempt):
-    with Phone(path=usb) as phone, socket.socket(socket.AF_UNIX) as app:
-        start = log.stat().st_size
-        rpc(vm, "device_add", **phone.device())
-        # A stopped server closes the ADB socket immediately. Let CE see the plug first.
-        wait_uart(log, b"LAB projection connecting\n", count=attempt, timeout=30, vm=vm)
-        try:
+def project(log, usb, path, start):
+    try:
+        with Phone(path=usb) as phone, socket.socket(socket.AF_UNIX) as app:
+            # CE only sees a hangup after QEMU took its first OUT. Read it before ADB can fail.
+            hello = phone.recv_frame(timeout=15)
             app.connect(path)
+            with suppress(ConnectionError):  # An offline server may be gone; relay reports it.
+                app.sendall(hello)
             received = relay(phone, app)
-        except (ConnectionError, EOFError, TimeoutError):
-            return "interrupted"
-        finally:
-            if vm.poll() is None:
-                rpc(vm, "device_del", id="peer")
+    except (ConnectionError, EOFError, TimeoutError):
+        return "interrupted"
     if not received:
         return "offline"
     with log.open("rb") as uart:
         uart.seek(start)
-        trace = uart.read()
+        trace = uart.read().partition(SESSION)[0]
     if b"LAB core service discovery" not in trace:
         return "unpaired"
     if b"LAB projection decoded first picture\n" not in trace:
@@ -109,19 +110,15 @@ def project(vm, log, usb, path, attempt):
     return "projected"
 
 
-def reconnect(vm):
-    print("Press Enter to reconnect or close the CE window to finish.", flush=True)
-    while vm.poll() is None:
-        if select.select([sys.stdin], [], [], 0.2)[0]:
-            return bool(sys.stdin.readline())
-    return False
-
-
 def sessions(vm, log, usb, path, fingerprint):
+    wait_uart(log, b"LAB AAU attach peer\n", timeout=45, vm=vm)
+    rpc(vm, "device_add", **usb_device())  # Stays plugged in for every session.
     paired = False
-    for attempt in count(1):
-        wait_uart(log, b"LAB AAU attach peer\n", count=attempt, timeout=45, vm=vm)
-        result = project(vm, log, usb, path, attempt)
+    start = 0
+    while True:
+        # A tap can retry even if the first USB negotiation never reached the relay.
+        start = wait_uart(log, SESSION, start=start, timeout=None, vm=vm)
+        result = project(log, usb, path, start)
         if vm.poll() is not None:
             break
         if result == "offline":
@@ -138,8 +135,7 @@ def sessions(vm, log, usb, path, fingerprint):
             print("AARE disconnected. If you chose Disconnect, reopen AARE first.")
         if result in ("projected", "no_picture"):
             paired = True
-        if not reconnect(vm):
-            break
+        print("Tap Relancer on CE to try again, or close the CE window to finish.", flush=True)
 
 
 def run(qemu, image, serial, directory):

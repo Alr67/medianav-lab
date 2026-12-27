@@ -2,9 +2,9 @@
 
 Use a simulated phone to test the [Media Nav Android Auto core](https://github.com/EllieCZSK/medianav-android-auto/tree/2104a4322d5b96d3e65e9abd85e091792e55397d) on a PC. Switch between projection and the lab radio, hear a test tone, interrupt the cable and reconnect without rebooting Windows CE. The default demo needs no Android device, Google app, host microphone or physical USB port. To run Android apps, use the [optional AARE setup](#project-from-an-android-emulator).
 
-![The reconnected phone in CE with Simuler la coupure at the top and Terminer at the bottom](projection.png)
+![The native Windows CE dashboard with Android Auto connected and Reprendre in the top bar](projection-dashboard.png)
 
-*QEMU capture after software decoding in the guest. The phone sends H.264 frames and receives touch events over the virtual USB cable.*
+*The top bar shows the connection state on every dashboard tab. Use **Reprendre** to return to a live session or **Relancer** to start a new one. [See the other states](#read-the-connection-status).*
 
 ## Build the demo
 
@@ -33,15 +33,18 @@ Start at low speaker volume. Wait for **Téléphone simulé**. The first boot in
 
 1. Choose **Voir le poste → Accueil → Navigation**. The phone sends a sample right turn in 300 metres. Choose **Retour au test**, then **Tester le son et le micro**. The phone sends a half-second beep and checks the simulated microphone signal coming back from CE. Look for **Test terminé**. Use **Refaire le test** to repeat it.
 2. Choose **Voir le poste → Radio → FM 103,2**. Under **Audio téléphone**, change the volume with **−** and **+**. Use **Couper** to mute or **Rétablir** to restore the previous level.
-3. Open **Médias**. Tap **Précédent**, **Lecture / pause** and **Suivant**. The simulated phone sends back a short low, medium or high tone. Watch **Dernier état reçu** change from **Arrêt** to **En lecture**, **En pause** and **En lecture**. Return to **Radio** and touch **Android Auto** in the top bar.
-4. Choose **Simuler la coupure**. The dashboard reappears without the phone shortcut. The phone reconnects automatically on the same port. Look for **De retour !**. You can repeat the interruption with **Simuler la coupure** in the top bar. The dashboard keeps your preset, volume, mute and day/night settings until you quit.
-5. Choose **Terminer**. The phone ends the session and CE reads a marker from a separate read-only USB stick. The dashboard still shows **FM 103,2**. Choose **Quitter** or close the QEMU window to finish.
+3. Open **Médias**. Tap **Précédent**, **Lecture / pause** and **Suivant**. The simulated phone sends back a short low, medium or high tone. Watch **Dernier état reçu** change from **Arrêt** to **En lecture**, **En pause** and **En lecture**. Return to **Radio** and tap **Reprendre** in the top bar.
+4. Choose **Simuler la coupure**. The simulator removes and reconnects the phone on the same port. Look for **De retour !**.
+5. Choose **Terminer la session**. The phone stays plugged in. The dashboard shows **Session finie** and keeps **FM 103,2** selected. Tap **Relancer** to start a new session from the dashboard. You can repeat either test as often as you like.
+6. Choose **Voir le poste → Quitter** or close the QEMU window to finish.
+
+![The reconnected phone in CE with Simuler la coupure above and Terminer la session below](projection.png)
 
 ![The simulated phone projects a fictional right turn and a Retour au test button](projection-navigation.png)
 
-**Navigation** appears only if the phone requests the [navigation key](https://github.com/prototux/AARE/blob/9a82bb056faf87413f98d423982bdc592669ccd6/aap/src/main/proto/aap_protobuf/service/media/sink/message/KeyCode.proto#L277). The dashboard sends a press and release, then asks the phone to resume video. The phone chooses what to show. The demo sends one static H.264 picture. It uses no maps, GPS or route calculation. **Android Auto** in the top bar resumes projection without a navigation request.
+**Navigation** appears only if the phone requests the [navigation key](https://github.com/prototux/AARE/blob/9a82bb056faf87413f98d423982bdc592669ccd6/aap/src/main/proto/aap_protobuf/service/media/sink/message/KeyCode.proto#L277). The dashboard sends a press and release, then asks the phone to resume video. The phone chooses what to show. The demo sends one static H.264 picture. It uses no maps, GPS or route calculation. **Reprendre** in the top bar resumes projection without a navigation request.
 
-![The lab radio with FM 103,2 selected, phone volume at 6, a Couper button and the Android Auto shortcut](projection-radio.png)
+![The lab radio with FM 103,2 selected, phone volume at 6, Couper and Reprendre](projection-radio.png)
 
 The phone starts at **6/10**, about 4 dB below full output on the tested CE image. **0** is silent. The level applies to media, speech and alerts, including sound already queued in CE. It survives the simulated cable interruption and resets when the demo exits. It leaves the microphone and the PC's master volume alone. Even with **Couper** enabled, the phone can receive the simulated microphone signal. **Test terminé** confirms that exchange. It cannot tell whether you heard the beep.
 
@@ -51,15 +54,32 @@ The phone decides which media buttons are available. Each tap sends one press an
 
 **Dernier état reçu** shows the last playback state sent by the phone. Tapping a button alone never changes it. If the phone stops reporting, that state may go stale. **État non communiqué** means the lab has no usable report for this connection. The phone can report playback even if it requests no buttons.
 
-During **Reprise...**, the dashboard stays usable until a new picture arrives. CE asks for a fresh stream once if the phone takes too long. If the second attempt also times out, choose **Réessayer**. Changing screens leaves the phone audio playing. Unplugging or ending the session discards queued phone audio. The lab radio simulates presets and produces no FM sound.
+Changing screens leaves the phone audio playing. Unplugging or ending the session discards queued phone audio. The lab radio simulates presets and produces no FM sound.
 
 The guest borrows the emulated EHCI controller. **Use these binaries only inside the disposable emulator.** The harness supplies its own application and test driver on a temporary eMMC. It provides no vehicle installation path.
+
+## Read the connection status
+
+Open **Accueil** for a short hint. The top bar keeps the same status and action visible on **Radio**, **Médias** and **Affichage**. Your preset, volume, mute and theme survive a new session until you quit.
+
+| Android Auto status | What to do |
+| --- | --- |
+| **Déconnecté** | Connect the phone. The simulator does this automatically. |
+| **Détection...** or **Connexion...** | Wait while CE checks the port and opens the connection. You can still use the dashboard. |
+| **Connecté** | Tap **Reprendre** to return to the phone. |
+| **Reprise...** | Wait for a picture. CE requests a fresh stream once if the first request times out. |
+| **Sans image** | Tap **Réessayer** to request video again in the current session. |
+| **Session finie** or **Interrompu** | Check the phone, then tap **Relancer** once. CE starts a new session with the device still attached. |
+| **Clé USB** | Remove the stick to free the port. Windows CE keeps control while the stick is mounted. |
+| **Indisponible** | Quit and restart the lab. Check the guest log if this persists. |
+
+![Day mode after an interrupted connection, with Relancer available above FM 103,2 and volume 5 retained](projection-interrupted.png)
 
 ## How reconnection works
 
 The dashboard registers the USB driver once per run. Between sessions the native CE driver owns the port. The [upstream connection timer](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/wince/wait.h) gives CE five seconds to mount a stick before attempting projection. A mounted stick stays with CE. The dashboard clears the previous phone's picture, gestures, keys and playback status when the session ends.
 
-A confirmed unplug allows a replacement immediately, subject to the five-second detection delay. After a goodbye, a timeout or a failed connection, the same device can stay plugged in indefinitely without another attempt. Leave the port empty for at least three seconds before plugging in again. The simulator waits for the dashboard's ready signal. **Quitter** stops pending transfers and unloads the test driver.
+A confirmed unplug allows a replacement after the detection delay. After a goodbye, timeout or failed connection, the dashboard waits for **Relancer** or a new attachment. Each tap starts one full five-second check. The button disappears during the check. A stick mounted during that time keeps the port. If you prefer to unplug, leave the port empty for at least three seconds so CE can distinguish removal from a USB mode change. **Quitter** cancels a pending check, stops transfers and unloads the test driver.
 
 ## Run the checks without a display
 
@@ -77,7 +97,7 @@ make test-projection-demo IMAGE=private/NK.bin
 | `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. Socket pairs and a mock ADB client check the Android relay and cleanup. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
 | `test-projection` | Unplug during video, read timeout and write timeout each lead to a new session. One boot continues through a goodbye, USB storage, a third phone session and **Quitter** during a pending read. Checks include the client identity, eight services, whole-screen pixels, touch, day/night, video recovery, microphone closure, the selected preset and an unchanged USB disk. Separate runs check audio across screen changes, announcements and disconnections. |
-| `test-projection-demo` | The simulated phone reconnects twice in one boot. Automated taps test the audio link twice per connection and visit the radio and media tabs. The first session also opens navigation. The host checks 12 pairs of microphone packets per audio test, microphone closure, 15 output tones, screen pixels, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
+| `test-projection-demo` | Four sessions in one boot include two cable interruptions and one dashboard relaunch. Automated taps test the audio link twice per session and visit the radio and media tabs. The first session also opens navigation. The host checks 12 pairs of microphone packets per audio test, microphone closure, 20 output tones, screen pixels, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
 | [`test-aare`](#check-against-a-second-phone-implementation) | A separate JVM runs AARE's phone protocol stack against the same CE binary. It rejects the wrong guest certificate, then verifies two connections, touch, key reports, playback status, speech, microphone data, day mode and video focus. |
 
 For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=rom python3 -B tests/phone_demo.py build/qemu/qemu-system-mipsel private/NK.bin --display --check`. The WAV checks run in headless mode.
@@ -90,7 +110,9 @@ These checks use valid transport records. The upstream core can end projection i
 
 The [timeout tests](../tests/projection.py) leave the phone plugged in with its microphone channel open. While the phone has stopped reading, the radio must accept a new preset and show **Reprise...** on demand. A second scenario resumes traffic briefly. Old taps must disappear and a press already sent must receive its release. The peer then stops reading again and sends one last ping response to force a write timeout in the [upstream driver](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/wince/aausb.c).
 
-On a read or write timeout, CE stops transfers, closes the microphone and restores the radio. The test changes the preset, keeps the silent phone attached for over ten seconds and checks that CE makes no further attempt until removal. It then connects a fresh peer.
+On a read or write timeout, CE stops transfers, closes the microphone and restores the radio. The test changes the preset, keeps the silent phone attached for over ten seconds and checks that CE makes no automatic attempt. It then connects a fresh peer.
+
+The [relaunch test](../tests/projection.py) drops the first connection before the phone replies. Two taps must start just one session on the same accessory. The test checks video and touch, ends the session and inserts a read-only stick during the next attempt. CE must read the marker and leave the disk unchanged. Swapping the stick for a phone within three seconds must make **Relancer** available again. The test then quits during detection.
 
 The [voice test](../tests/projection.py) separates local microphone warmup from transmission. A voice session can keep CE capturing the synthetic signal. Only an explicit microphone request on an open channel starts delivery to the phone. Closing or reopening the channel cancels that request. A late request on a closed channel gets no reply. A control ping after channel closure lets the test drain packets already in flight before checking for silence. Outside a voice session, closing the active channel also stops local capture.
 
@@ -149,9 +171,9 @@ Use the [AARE Android app](https://github.com/prototux/AARE/releases/tag/v1.6.0)
    make demo-aare-app IMAGE=private/NK.bin
    ```
 
-4. The first connection normally closes. Compare the 16 hexadecimal digits shown by AARE with the start of the printed SHA-256 fingerprint. Only if they match, tap **Trust** in AARE, then press Enter in the terminal. If there is no matching prompt, cancel with Ctrl+C. CE stays running with the same identity.
-5. Wait for AARE's dashboard and open the app list. Select the exit tile to return to the CE dashboard. **Android Auto** returns to the same session.
-6. To start a new session, tap **Disconnect** in AARE. In 1.6.0 this also stops its server. Leave AARE with Android's Back button and reopen it, then press Enter in the terminal. If the link times out or drops before a picture arrives, the terminal reports the interruption. Check **Head unit server** and press Enter again. Repeat as needed.
+4. The first connection normally closes. Compare the 16 hexadecimal digits shown by AARE with the start of the printed SHA-256 fingerprint. Only if they match, tap **Trust** in AARE, then **Relancer** on CE. If there is no matching prompt, close the CE window. The same CE identity is used for every retry in this run.
+5. Wait for AARE's dashboard and open the app list. Select the exit tile to return to the CE dashboard. Tap **Reprendre** to return to the same session.
+6. To start a new session, tap **Disconnect** in AARE. In 1.6.0 this also stops its server. Leave AARE with Android's Back button and reopen it. Tap **Relancer** on CE. If CE shows **Interrompu**, check **Head unit server** on Android and try again. No terminal input is needed.
 7. Choose **Quitter** on the CE dashboard or close the QEMU window to finish. Turn off the developer server and forget the test receiver in AARE or discard the VM.
 
 If CE shows **Réessayer** on the first connection, the phone took more than about four seconds to send a picture. Choose it once the phone has caught up.
@@ -162,7 +184,7 @@ The [relay](../tests/aare_app.py) forwards one private Unix socket through ADB t
 
 ### Results with Android 11
 
-In one CE boot, AARE 1.6.0 completed three projection sessions including a retry after the server was offline. CE decoded a picture in each session. On the third connection, a tap on the exit tile returned to the dashboard with **FM 103,2** and the adjusted volume of **5/10**.
+With terminal input closed, AARE 1.6.0 and CE completed two projection sessions in one boot. After manual pairing, **Relancer** started the first session. Disconnecting in AARE and tapping **Relancer** while its server was offline left CE on **Interrompu**. After reopening AARE, another tap restored video. Returning to the dashboard showed **FM 103,2**, volume **5/10** and the day theme. **Reprendre** restored video again in that same session.
 
 ![Music Player on the projected screen, playing the 450 Hz test track at 0:06](projection-aare-audio.png)
 
@@ -192,7 +214,8 @@ The [AndroidX Navigation Sample](https://github.com/android/car-samples/tree/034
 | Component | Role |
 | --- | --- |
 | [Simulated phone](../tests/aa_phone.py) | Python's TLS server checks the guest certificate. Both identities are generated for one run and removed with the temporary directory. The server key stays on the host. |
-| [QEMU accessory](../rom/usb-lab-aoa.c) | The optional `chardev` carries a four-byte big-endian size followed by 1 to 16,384 bytes. Fixed tests use socket pairs. Both interactive demos create a fresh connection to a private Unix socket for each attachment. No TCP listener is opened by the accessory. |
+| [QEMU accessory](../rom/usb-lab-aoa.c) | The optional `chardev` carries a four-byte big-endian size followed by 1 to 16,384 bytes. Fixed tests use socket pairs. Both interactive demos open a fresh private Unix socket connection after each accessory reset, even when the device stays attached. No TCP listener is opened by the accessory. |
+| [Dashboard](../app/lab.c) | The `phones` table maps each [connection state](../app/lab.h) to a status, hint and optional action. The header, home panel and touch controls use the same entry. The CE adapter tracks USB separately from video focus and handles each action on the existing worker threads. |
 | [CE adapter](../tests/projection_wince.c) | The upstream USB driver, protocol core, BearSSL, audio module and [software video adapter](../projection/video.c) run as MIPS code. The dashboard requests video focus through `aa_video_focus`. CE sends keep-alive pings even while the radio is visible. |
 | [Phone controls](../third_party/medianav-android-auto/phone-media.patch) | A build-only patch to `aa.c` and `aa.h` adds the playback channel, Android [media key codes](https://developer.android.com/reference/android/view/KeyEvent) 88, 85 and 87, and navigation key 65538. The [parser](../projection/phone_media.c) reads playback states and [packed or unpacked button lists](https://protobuf.dev/programming-guides/encoding/#repeated). The upstream checkout stays unchanged. |
 | [CE audio adaptation](../third_party/medianav-android-auto/ce-audio.patch) | GNU patch writes a build-only copy of `audio.c`. It opens the 48 kHz media clock before the first prompt, manages per-stream volume and recovers from rejected output buffers. The upstream checkout and [baseline test](development.md#test-simultaneous-speech-and-microphone-audio-in-ce) stay unchanged. |

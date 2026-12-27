@@ -187,6 +187,9 @@ static void phone_event(void *opaque, QEMUChrEvent event)
 
     if (event == CHR_EVENT_OPENED) {
         s->up = true;
+        if (USB_DEVICE(s)->configuration) {
+            usb_wakeup(usb_ep_get(USB_DEVICE(s), USB_TOKEN_OUT, 2), 0);
+        }
     } else if (event == CHR_EVENT_CLOSED) {
         phone_drop(s);
     }
@@ -273,6 +276,11 @@ static void usb_lab_aoa_bridge(USBLabAOA *s, USBPacket *p)
     bool out = p->pid == USB_TOKEN_OUT && p->ep->nr == 2;
     bool in = p->pid == USB_TOKEN_IN && p->ep->nr == 1;
 
+    /* A new relay may open only after reset retired the previous socket. */
+    if (!s->up && !s->live && out && n <= FRAME_MAX) {
+        p->status = USB_RET_NAK;
+        return;
+    }
     if (!s->up || !(in || (out && n <= FRAME_MAX))) {
         p->status = USB_RET_STALL;
         return;

@@ -217,7 +217,7 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
                 projection_night(lab_night());
             if (lab_volume() != volume)
                 projection_volume();
-            if (action >= LAB_RESUME_PHONE && action <= LAB_NAVIGATION)
+            if (action >= LAB_RELAUNCH_PHONE && action <= LAB_NAVIGATION)
                 projection_action(action);
 #endif
             if (action == LAB_QUIT) {
@@ -318,6 +318,9 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
         goto cleanup;
     pixels = bits;
     lab_reset();
+#ifdef LAB_PROJECTION
+    lab_set_phone(LAB_PHONE_UNPLUGGED, 0, LAB_UNREPORTED);
+#endif
 #ifdef LAB_GPS
     lab_set_gps(LAB_GPS_WAITING, NULL);
 #endif

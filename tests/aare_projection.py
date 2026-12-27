@@ -109,10 +109,11 @@ def exercise(qemu, image, classpath, directory, *, refuse):
                 expect_screen(vm, directory, "radio after navigation", screens["connectedPreset"])
                 tap(vm, 536, 46)
                 check_screen(vm, directory, 2 * i + 1)
-                tap(vm, 600, 400)
                 if i:
+                    tap(vm, 600, 400)
                     wait_uart(log, b"LAB projection session -2\n", vm=vm)
                 else:
+                    tap(vm, 380, 46)
                     wait(b"UNPLUG")
                     rpc(vm, "device_del", id="peer")
             if i:

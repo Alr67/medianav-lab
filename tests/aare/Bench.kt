@@ -203,9 +203,13 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
                 check(speech.sendPcm(pcm, 10, 16000, System.nanoTime() / 1000))
                 mic.openMic()
             }
+            p.x in 262..497 && p.y in 19..72 -> {
+                ended = true
+                println("UNPLUG")
+            }
             p.x in 410..769 && p.y in 360..447 -> {
                 ended = true
-                if (index == 1) println("UNPLUG") else video.session.stop()
+                video.session.stop()
             }
             else -> error("Unexpected tap")
         }

@@ -34,16 +34,22 @@ def rpc(vm, command, **arguments):
     raise TimeoutError(f"No response to {command}")
 
 
-def wait_uart(path, event, count=1, timeout=15, *, vm=None, interval=0.05):
-    deadline = time.monotonic() + timeout
+def wait_uart(path, event, count=1, timeout=15, *, vm=None, interval=0.05, start=0):
+    """Return the offset after the latest match. Interactive retries can wait for a tap indefinitely."""
+    deadline = time.monotonic() + timeout if timeout is not None else float("inf")
+    size = start
     while time.monotonic() < deadline:
-        log = path.read_bytes()
-        if b"Exception '" in log or b"ShowErr is running" in log:
-            raise RuntimeError("Guest exception")
-        if re.search(rb"^LAB \w+ FAIL", log, re.M):
-            raise RuntimeError("Guest reported a failed check")
-        if log.count(event) >= count:
-            return
+        if path.stat().st_size != size:
+            with path.open("rb") as stream:
+                stream.seek(start)
+                log = stream.read()
+            size = start + len(log)
+            if b"Exception '" in log or b"ShowErr is running" in log:
+                raise RuntimeError("Guest exception")
+            if re.search(rb"^LAB \w+ FAIL", log, re.M):
+                raise RuntimeError("Guest reported a failed check")
+            if log.count(event) >= count:
+                return start + log.rindex(event) + len(event)
         if vm is not None and vm.poll() is not None:
             raise EOFError("QEMU exited before the guest event")
         time.sleep(interval)

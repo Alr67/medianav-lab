@@ -39,10 +39,8 @@ static void screen(int index)
         text(315, 412, TITLE, "Retour au test", white);
         return;
     }
-    if (reconnected) {
-        round_fill((LabRect){262, 19, 236, 54}, 14, slate);
-        text(289, 52, BUTTON, "Simuler la coupure", white);
-    }
+    round_fill((LabRect){262, 19, 236, 54}, 14, slate);
+    text(289, 52, BUTTON, "Simuler la coupure", white);
     text(60, 140, CAPTION, reconnected ? "RECONNEXION USB" : "CONNEXION USB", accent);
     text(58, 205, DISPLAY, played ? "Test terminé" :
          reconnected ? "De retour !" : "Prêt pour le test", white);
@@ -62,7 +60,7 @@ static void screen(int index)
     round_fill((LabRect){30, 360, 352, 88}, 20, accent);
     text(played ? 124 : 64, 412, TITLE, played ? "Refaire le test" : "Tester le son et le micro", base);
     round_fill((LabRect){410, 360, 360, 88}, 20, slate);
-    text(442, 412, TITLE, reconnected ? "Terminer" : "Simuler la coupure", white);
+    text(442, 412, TITLE, "Terminer la session", white);
     line(708, 404, 732, 404, 3, white);
     line(722, 394, 732, 404, 3, white);
     line(722, 414, 732, 404, 3, white);

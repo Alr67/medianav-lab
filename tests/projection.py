@@ -13,7 +13,7 @@ import tempfile
 from aa_phone import (CONTROL, INPUT, MEDIA_KEYS, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK,
                       SENSOR, SPEECH, VIDEO, Session, fields, make_identity)
 from aausb import finish_projection, prepare_guest
-from aoa_peer import Phone, expect_hangup
+from aoa_peer import Phone, expect_hangup, phone_guest, usb_device
 from boot import button, expect_screen, release, rpc, rtc, tap, wait_ticks, wait_uart
 import guest_io
 from run import ROOT, board_command, install_exit_handlers
@@ -445,6 +445,63 @@ def check_idle(vm, log, attempts):
         raise RuntimeError("The dashboard retried a device that was still plugged in")
 
 
+def relaunch(qemu, image, directory):
+    """Keep the same accessory on the bus when the phone service goes offline."""
+    context = make_identity(directory)
+    kernel, disk, stick = prepare_guest(directory, image, "projection.exe",
+                                       directory / "unit.pem", directory / "unit.key")
+    before = guest_io.sha256(stick)
+    screens = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--projection"]))
+    frame, digest = pictures(directory)[0]
+    log = directory / "uart.log"
+    command = board_command(qemu, kernel, disk, False)
+    with phone_guest(command, directory, log) as (vm, path):
+        wait_uart(log, b"LAB AAU attach peer\n", timeout=45, vm=vm)
+        rpc(vm, "device_add", **usb_device())
+        start = b"LAB projection session start\n"
+        wait_uart(log, start, vm=vm)
+        with Phone(path=path) as phone:
+            phone.recv_frame()  # The service drops the connection before replying.
+        wait_uart(log, b"LAB projection disconnect 1117\n", vm=vm)
+        expect_screen(vm, directory, "interrupted connection", screens["lost"])
+        check_idle(vm, log, 1)
+        tap(vm, 536, 46)
+        tap(vm, 536, 46)
+        expect_screen(vm, directory, "new USB check after two taps", screens["scanning"])
+        wait_uart(log, start, count=2, vm=vm)
+        expect_screen(vm, directory, "connecting after manual relaunch", screens["home"])
+        with Phone(path=path) as phone:
+            session = Session(phone, context)
+            session.connect()
+            session.open_input()
+            session.start_video()
+            session.send_video(frame)
+            expect_screen(vm, directory, "projection without unplugging", digest)
+            test_touch(vm, session, 400, 200)
+            session.goodbye()
+        expect_screen(vm, directory, "session ended", screens["finished"])
+        tap(vm, 536, 46)
+        expect_screen(vm, directory, "relaunch pending", screens["scanning"])
+        # A stick replaces the phone before the five-second detection delay expires.
+        rpc(vm, "device_del", id="peer")
+        finish_projection(vm, log, stick, 1)
+        expect_screen(vm, directory, "USB stick during relaunch", screens["stick"])
+        check_idle(vm, log, 2)
+        # A quick swap is shorter than the driver's three-second unplug threshold.
+        rpc(vm, "device_del", id="lab-usb")
+        wait_ticks(vm, 512)
+        rpc(vm, "device_add", **usb_device())
+        expect_screen(vm, directory, "phone can retry after replacing the stick", screens["lost"])
+        tap(vm, 536, 46)
+        expect_screen(vm, directory, "detecting the replacement phone", screens["scanning"])
+        tap(vm, 714, 46)
+        wait_uart(log, b"LAB projection released\n", vm=vm)
+        wait_uart(log, b"LAB projection quit\n", vm=vm)
+    if guest_io.sha256(stick) != before:
+        raise RuntimeError("The read-only USB image changed during relaunch")
+    print("PASS: offline phone, one dashboard relaunch, touch and storage during retry")
+
+
 def run(qemu, image, directory, loss):
     stalled = loss != "unplug"
     context = make_identity(directory)
@@ -460,7 +517,11 @@ def run(qemu, image, directory, loss):
     with (Phone(small_buffer=stalled) as phone, Phone("replug") as replug, Phone("last") as last,
           log.open("wb") as stream, phone.guest(command, directory, stream, replug, last) as vm):
         wait_uart(log, b"LAB AAU attach peer\n", timeout=45)
+        expect_screen(vm, directory, "empty port", screens["empty"])
+        tap(vm, 536, 46)
         rpc(vm, "device_add", **phone.device())
+        expect_screen(vm, directory, "USB detection", screens["scanning"])
+        tap(vm, 536, 46)
         session = Session(phone, context)
         session.connect()
         print("Matched version, TLS client identity and eight services", flush=True)
@@ -520,9 +581,9 @@ def run(qemu, image, directory, loss):
             rpc(vm, "device_del", id="peer")
             wait_uart(log, b"LAB projection disconnect 1167\n")
         wait_uart(log, b"LAB projection microphone closed\n")
-        expect_screen(vm, directory, "restored radio after disconnect", screens["radio"])
+        expect_screen(vm, directory, "restored radio after disconnect", screens["lostRadio" if stalled else "radio"])
         tap(vm, 400, 300)
-        expect_screen(vm, directory, "working radio control", screens["preset"])
+        expect_screen(vm, directory, "working radio control", screens["lostPreset" if stalled else "preset"])
         if stalled:
             check_idle(vm, log, 1)
             rpc(vm, "device_del", id="peer")
@@ -548,13 +609,16 @@ def run(qemu, image, directory, loss):
             test_voice(vm, session, log)
         session.goodbye()
         wait_uart(log, b"LAB projection session -2\n")
+        expect_screen(vm, directory, "end of session with phone still attached", screens["finishedPreset"])
         if not stalled:
             check_idle(vm, log, 2)
         rpc(vm, "device_del", id="peer")
         expect_hangup(replug)
         finish_projection(vm, log, stick, 2)
-        expect_screen(vm, directory, "selected preset after goodbye", screens["preset"])
+        expect_screen(vm, directory, "selected preset with USB storage", screens["stickPreset"])
         if not stalled:
+            tap(vm, 536, 46)
+            expect_screen(vm, directory, "no relaunch on a mounted stick", screens["stickPreset"])
             check_idle(vm, log, 2)
             rpc(vm, "device_del", id="lab-usb")
             wait_uart(log, b"LAB AAU attach peer\n", count=4, vm=vm)
@@ -591,5 +655,7 @@ def main(qemu, image, loss):
 
 if __name__ == "__main__":
     install_exit_handlers()
+    with tempfile.TemporaryDirectory(prefix="relaunch-", dir=ROOT / "build") as tmp:
+        relaunch(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp))
     for event in ("unplug", "read timeout", "write timeout"):
         main(Path(sys.argv[1]), Path(sys.argv[2]), event)

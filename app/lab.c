@@ -4,24 +4,24 @@
 
 enum Page { HOME, RADIO, MEDIA, DISPLAY_SETTINGS, PAGE_COUNT, POSITION };
 enum Action {
-    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT, PHONE, MUTE
+    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT, PHONE
 };
 enum Icon { HOUSE, RECEIVER, PLAYER, SUN, SPEAKER, PAUSE, RIGHT, MARK };
 enum { MEDIA_KEYS = 7, NAVIGATION_KEY = 8 };
 
 typedef struct {
-    Color base, surface, raised, edge, ink, low, accent, tint, on_accent;
+    Color base, surface, raised, edge, ink, low, accent, tint, on_accent, caution;
 } Palette;
 
 static const Palette night = {
     RGB(12, 21, 28), RGB(22, 38, 49), RGB(32, 52, 65), RGB(50, 72, 83),
     RGB(245, 249, 250), RGB(172, 194, 203), RGB(111, 240, 204), RGB(37, 70, 72),
-    RGB(10, 39, 37),
+    RGB(10, 39, 37), RGB(255, 195, 106),
 };
 static const Palette day = {
     RGB(230, 238, 241), RGB(251, 253, 253), RGB(231, 240, 243), RGB(198, 215, 221),
     RGB(21, 42, 52), RGB(63, 88, 100), RGB(12, 100, 84), RGB(218, 237, 232),
-    RGB(255, 255, 255),
+    RGB(255, 255, 255), RGB(149, 77, 9),
 };
 
 static const char *const pages[] = {"Accueil", "Radio", "Médias", "Affichage"};
@@ -29,10 +29,29 @@ static const enum Icon nav_icons[] = {HOUSE, RECEIVER, PLAYER, SUN};
 static const char *const frequencies[] = {"88,4", "94,7", "103,2"};
 static const char *const presets[] = {"FM 88,4", "FM 94,7", "FM 103,2"};
 
+enum PhoneIndicator { IDLE, BUSY, ONLINE, WARNING };
+static const struct PhoneStatus {
+    enum PhoneIndicator indicator;
+    const char *status, *hint, *button;
+    enum LabAction action;
+} phones[] = {
+    [LAB_PHONE_READY] = {ONLINE, "Connecté", "Vos applications sont disponibles.", "Reprendre", LAB_RESUME_PHONE},
+    [LAB_PHONE_WAITING] = {BUSY, "Reprise...", "En attente de la première image.", 0, LAB_NONE},
+    [LAB_PHONE_RETRY] = {WARNING, "Sans image", "Le téléphone reste connecté.", "Réessayer", LAB_RESUME_PHONE},
+    [LAB_PHONE_UNPLUGGED] = {IDLE, "Déconnecté", "Branchez votre téléphone en USB.", 0, LAB_NONE},
+    [LAB_PHONE_DETECTING] = {BUSY, "Détection...", "Vérification du port USB en cours.", 0, LAB_NONE},
+    [LAB_PHONE_CONNECTING] = {BUSY, "Connexion...", "Vérifiez votre téléphone.", 0, LAB_NONE},
+    [LAB_PHONE_ENDED] = {IDLE, "Session finie", "Relancez sans retirer le câble.", "Relancer", LAB_RELAUNCH_PHONE},
+    [LAB_PHONE_INTERRUPTED] = {WARNING, "Interrompu", "Vérifiez le téléphone et le câble.", "Relancer", LAB_RELAUNCH_PHONE},
+    [LAB_PHONE_STORAGE] = {IDLE, "Clé USB", "Retirez la clé pour libérer le port.", 0, LAB_NONE},
+    [LAB_PHONE_ERROR] = {WARNING, "Indisponible", "Redémarrez l'application.", 0, LAB_NONE},
+};
+
 static struct {
     enum Page page;
     enum LabPlayer player;
     enum LabPhone phone;
+    int connected;
     unsigned phone_keys;
     enum LabPlayback playback;
     enum LabGps gps;
@@ -49,9 +68,7 @@ void lab_reset(void)
     state.playing = 0;
     state.daylight = 0;
     state.player = LAB_SIMULATED;
-    state.phone = LAB_NO_PHONE;
-    state.phone_keys = 0;
-    state.playback = LAB_UNREPORTED;
+    lab_set_phone(LAB_NO_PHONE, 0, LAB_UNREPORTED);
     state.gps = LAB_GPS_OFF;
     state.mkv = 0;
 }
@@ -63,9 +80,10 @@ void lab_set_player(enum LabPlayer player)
 
 void lab_set_phone(enum LabPhone phone, unsigned phone_keys, enum LabPlayback playback)
 {
-    state.phone = phone;
+    state.phone = (unsigned)phone < sizeof phones / sizeof *phones ? phone : LAB_PHONE_ERROR;
+    state.connected = phone == LAB_PHONE_READY || phone == LAB_PHONE_WAITING || phone == LAB_PHONE_RETRY;
     state.phone_keys = phone == LAB_PHONE_READY || phone == LAB_PHONE_RETRY ? phone_keys : 0;
-    state.playback = phone && (unsigned)playback <= LAB_PAUSED ? playback : LAB_UNREPORTED;
+    state.playback = state.connected && (unsigned)playback <= LAB_PAUSED ? playback : LAB_UNREPORTED;
 }
 
 void lab_set_gps(enum LabGps status, const LabPosition *position)
@@ -88,12 +106,17 @@ int lab_showing_gps(void)
 
 static int usb_page(void)
 {
-    return state.page == MEDIA && !state.phone && state.player != LAB_SIMULATED;
+    return state.page == MEDIA && !state.connected && state.player != LAB_SIMULATED;
+}
+
+static int mute_index(void)
+{
+    return PHONE + (phones[state.phone].action != LAB_NONE);
 }
 
 static int first_page_action(void)
 {
-    return state.phone ? MUTE + 1 : PHONE;
+    return mute_index() + state.connected;
 }
 
 static int media_slot(int index)
@@ -131,11 +154,9 @@ int lab_control(int index, LabControl *control)
             *control = (LabControl){bounds, right ? "Augmenter le volume de démo" : "Baisser le volume de démo", -1};
     } else if (index == QUIT) {
         *control = (LabControl){{652, 19, 124, 54}, "Quitter", -1};
-    } else if (index == PHONE && state.phone) {
-        *control = (LabControl){{435, 19, 198, 54},
-                                state.phone == LAB_PHONE_WAITING ? "Reprise..." :
-                                state.phone == LAB_PHONE_RETRY ? "Réessayer" : "Android Auto", -1};
-    } else if (index == MUTE && state.phone) {
+    } else if (index == PHONE && phones[state.phone].action) {
+        *control = (LabControl){{435, 19, 198, 54}, phones[state.phone].button, -1};
+    } else if (index == mute_index() && state.connected) {
         *control = (LabControl){{650, 168, 104, 54}, state.volume ? "Couper" : "Rétablir", -1};
     } else {
         int action;
@@ -165,7 +186,7 @@ int lab_control(int index, LabControl *control)
                                     action == state.preset};
             break;
         case MEDIA:
-            if (state.phone) {
+            if (state.connected) {
                 static const LabControl commands[] = {
                     {{46, 276, 124, 63}, "Précédent", -1},
                     {{178, 276, 167, 63}, "Lecture / pause", -1},
@@ -204,8 +225,8 @@ enum LabAction lab_tap(int x, int y)
             continue;
         if (action == QUIT)
             return LAB_QUIT;
-        if (action == PHONE && state.phone)
-            return state.phone == LAB_PHONE_WAITING ? LAB_NONE : LAB_RESUME_PHONE;
+        if (action == PHONE && phones[state.phone].action)
+            return phones[state.phone].action;
         if (action <= GO_DISPLAY)
             state.page = (enum Page)action;
         else if (usb_page()) {
@@ -217,7 +238,7 @@ enum LabAction lab_tap(int x, int y)
             state.volume -= state.volume > 0;
         else if (action == SIDE_RIGHT)
             state.volume += state.volume < 10;
-        else if (action == MUTE && state.phone)
+        else if (action == mute_index() && state.connected)
             state.volume = state.volume ? 0 : state.unmuted;
         else if (state.page == HOME) {
             if (action == first_page_action())
@@ -230,7 +251,7 @@ enum LabAction lab_tap(int x, int y)
             state.page = HOME;
         else if (state.page == RADIO)
             state.preset = action - first_page_action();
-        else if (state.page == MEDIA && state.phone)
+        else if (state.page == MEDIA && state.connected)
             return LAB_PREVIOUS + media_slot(action - first_page_action());
         else if (state.page == MEDIA)
             state.playing = !state.playing;
@@ -314,21 +335,37 @@ static void panel(LabRect r)
     round_fill((LabRect){r.x + 1, r.y + 1, r.width - 2, r.height - 2}, 17, p->surface);
 }
 
+static Color phone_color(void)
+{
+    switch (phones[state.phone].indicator) {
+    case WARNING:
+        return p->caution;
+    case IDLE:
+        return p->low;
+    default:
+        return p->accent;
+    }
+}
+
 static void header(void)
 {
     round_fill((LabRect){24, 21, 49, 49}, 13, p->tint);
     icon(MARK, 48, 45, p->accent);
-    text(89, 46, TITLE, "Media Nav Lab", p->ink);
-    text(90, 67, CAPTION, "PROTOTYPE TACTILE", p->low);
+    text(89, state.phone ? 44 : 46, TITLE, "Media Nav Lab", p->ink);
     if (state.phone) {
-        LabControl phone;
-        lab_control(PHONE, &phone);
-        int waiting = state.phone == LAB_PHONE_WAITING;
-        Color ink = waiting ? p->low : p->on_accent;
-        round_fill(phone.bounds, 11, waiting ? p->raised : p->accent);
-        text(451, 52, BUTTON, phone.label, ink);
-        icon(RIGHT, 606, 46, ink);
+        const struct PhoneStatus *status = &phones[state.phone];
+        text(90, 68, BODY, "Android Auto", p->low);
+        disk(211, 62, 4, phone_color());
+        text(225, 68, BUTTON, status->status, phone_color());
+        if (status->action) {
+            LabControl phone;
+            lab_control(PHONE, &phone);
+            round_fill(phone.bounds, 12, p->accent);
+            text(456, 52, BUTTON, phone.label, p->on_accent);
+            icon(RIGHT, 606, 46, p->on_accent);
+        }
     } else {
+        text(90, 67, CAPTION, "PROTOTYPE TACTILE", p->low);
         round_fill((LabRect){464, 26, 169, 40}, 20, p->tint);
         disk(484, 45, 4, p->accent);
         text(499, 51, CAPTION, state.player ? "DÉMO AVEC USB" : "DÉMO SANS SON", p->accent);
@@ -339,6 +376,34 @@ static void header(void)
     line(673, 40, 685, 52, 2, p->ink);
     line(673, 52, 685, 40, 2, p->ink);
     text(696, 52, BUTTON, quit.label, p->ink);
+}
+
+static void phone_panel(void)
+{
+    const struct PhoneStatus *status = &phones[state.phone];
+    Color color = phone_color();
+    text(46, 128, CAPTION, "PROJECTION USB", p->accent);
+    text(45, 191, DISPLAY, status->status, p->ink);
+    text(47, 229, BODY, status->hint, p->low);
+
+    ring(416, 184, 60, 1, p->edge);
+    disk(416, 184, 48, status->indicator == ONLINE ? p->tint : p->raised);
+    round_fill((LabRect){394, 149, 44, 71}, 9, color);
+    round_fill((LabRect){397, 152, 38, 65}, 6, p->surface);
+    round_fill((LabRect){408, 152, 16, 3}, 1, color);
+    round_fill((LabRect){409, 211, 14, 2}, 1, color);
+    if (status->indicator == ONLINE) {
+        line(406, 184, 413, 191, 3, color);
+        line(413, 191, 427, 176, 3, color);
+    } else if (status->indicator == WARNING) {
+        line(416, 173, 416, 185, 3, color);
+        disk(416, 192, 2, color);
+    } else if (status->indicator == BUSY) {
+        for (int i = -1; i <= 1; ++i)
+            disk(416 + i * 10, 184, 2, color);
+    } else {
+        line(406, 184, 426, 184, 3, color);
+    }
 }
 
 static void decorative_signal(void)
@@ -360,13 +425,13 @@ static void decorative_signal(void)
 static void action_button(int index, LabControl control)
 {
     LabRect r = control.bounds;
-    if (state.page == MEDIA && state.phone) {
+    if (state.page == MEDIA && state.connected) {
         int slot = media_slot(index - first_page_action());
         round_fill(r, 11, slot == 1 ? p->accent : p->raised);
         text(r.x + (slot == 2 ? 28 : 16), r.y + 38, BUTTON, control.label, slot == 1 ? p->on_accent : p->ink);
         return;
     }
-    int highlighted = control.selected == 1 || (state.page == HOME && index == first_page_action()) ||
+    int highlighted = control.selected == 1 || (state.page == HOME && index == first_page_action() && !phones[state.phone].action) ||
                       state.page == POSITION || state.page == MEDIA;
     Color ink = highlighted ? p->on_accent : p->ink;
 
@@ -439,11 +504,14 @@ static void primary(void)
     panel((LabRect){24, 94, 474, 274});
     switch (state.page) {
     case HOME:
+        if (state.phone) {
+            phone_panel();
+            break;
+        }
         decorative_signal();
         text(46, 128, CAPTION, "ACCUEIL", p->accent);
         text(46, 192, DISPLAY, "Bienvenue", p->ink);
-        text(47, 229, BODY, state.phone_keys & NAVIGATION_KEY ? "Navigation via le téléphone." :
-                                                                "Essayez la radio et les médias.", p->low);
+        text(47, 229, BODY, "Essayez la radio et les médias.", p->low);
         break;
     case POSITION:
         position_panel();
@@ -457,7 +525,7 @@ static void primary(void)
         icon(RECEIVER, 439, 186, p->accent);
         break;
     case MEDIA:
-        if (state.phone) {
+        if (state.connected) {
             text(46, 128, CAPTION, "MÉDIAS DU TÉLÉPHONE", p->accent);
             text(46, 192, DISPLAY, "Android Auto", p->ink);
             if (state.phone == LAB_PHONE_WAITING) {
@@ -517,12 +585,13 @@ static void side_panel(void)
         }
         return;
     }
-    text(536, 128, CAPTION, state.phone ? "AUDIO TÉLÉPHONE" : "AUDIO SIMULÉ", p->accent);
-    text(536, 162, TITLE, state.phone && !state.volume ? "Son coupé" : "Volume", p->ink);
+    text(536, 128, CAPTION, state.connected ? "AUDIO TÉLÉPHONE" :
+                            state.phone ? "AUDIO À LA REPRISE" : "AUDIO SIMULÉ", p->accent);
+    text(536, 162, TITLE, state.connected && !state.volume ? "Son coupé" : "Volume", p->ink);
     text(536, 215, DISPLAY, number, p->ink);
     text(597, 215, BODY, "/ 10", p->low);
-    if (state.phone) {
-        lab_control(MUTE, &control);
+    if (state.connected) {
+        lab_control(mute_index(), &control);
         round_fill(control.bounds, 11, state.volume ? p->raised : p->accent);
         text(668, 201, BUTTON, control.label, state.volume ? p->ink : p->on_accent);
     } else {

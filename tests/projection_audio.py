@@ -146,7 +146,7 @@ def run(qemu, image, directory, *, volume=False):
                 expect_screen(vm, directory, "dashboard", screens["home"])
                 for step in screens["steps"]:
                     tap(vm, *step["tap"])
-                expect_screen(vm, directory, "radio before playback", screens["radio"])
+                expect_screen(vm, directory, "radio before playback", screens["connectingRadio"])
             session.start_video()
             session.send_video(frame)
             expect_screen(vm, directory, "projection", digest)

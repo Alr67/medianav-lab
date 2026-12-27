@@ -58,12 +58,47 @@ static void check_french_glyphs(void)
     assert(memcmp(fallback, pixels, sizeof fallback) == 0);
 }
 
+static void check_projection_controls(void)
+{
+    LabControl unused;
+    lab_reset();
+    for (int status = LAB_PHONE_READY; status <= LAB_PHONE_ERROR; ++status) {
+        int live = status == LAB_PHONE_READY || status == LAB_PHONE_RETRY;
+        int restart = status == LAB_PHONE_ENDED || status == LAB_PHONE_INTERRUPTED;
+        int connected = live || status == LAB_PHONE_WAITING;
+        int first = 7 + (restart || live) + connected;
+        enum LabAction expected = restart ? LAB_RELAUNCH_PHONE : live ? LAB_RESUME_PHONE : LAB_NONE;
+        lab_set_phone(status, 15, LAB_PLAYING);
+        for (int page = 0; page < 4; ++page) {
+            tap(page);
+            assert(lab_tap(536, 46) == expected);
+            if (restart)
+                assert(strcmp(control(7).label, "Relancer") == 0);
+            if (connected)
+                assert(strcmp(control(first - 1).label, "Couper") == 0);
+            if (!page) {
+                assert(strcmp(control(first).label, "Voir la radio") == 0);
+                assert(lab_tap(328, 306) == (live ? LAB_NAVIGATION : LAB_NONE));
+            }
+            if (page == 2) {
+                assert(lab_tap(420, 308) == (live ? LAB_NEXT : LAB_NONE));
+                assert(!lab_control(first + (live ? 3 : connected ? 0 : 1), &unused));
+            }
+            draw();
+        }
+    }
+    lab_set_phone((enum LabPhone)UINT_MAX, 15, LAB_PLAYING);
+    assert(lab_tap(536, 46) == LAB_NONE);
+    draw();
+}
+
 int main(void)
 {
     LabControl unused;
     unsigned short dark;
 
     check_french_glyphs();
+    check_projection_controls();
     lab_reset();
     assert(control(0).selected == 1 && lab_volume() == 6);
     assert(strcmp(control(6).label, "Quitter") == 0);
@@ -86,7 +121,7 @@ int main(void)
     lab_set_phone(LAB_PHONE_READY, 0, LAB_UNREPORTED);
     assert(strcmp(control(4).label, "Baisser le volume du téléphone") == 0);
     assert(strcmp(control(5).label, "Augmenter le volume du téléphone") == 0);
-    assert(strcmp(control(7).label, "Android Auto") == 0);
+    assert(strcmp(control(7).label, "Reprendre") == 0);
     assert(lab_tap(536, 46) == LAB_RESUME_PHONE);
     assert(control(11).selected == 1);
     assert(strcmp(control(8).label, "Couper") == 0);
@@ -100,8 +135,8 @@ int main(void)
     tap(5);
     lab_set_phone(LAB_PHONE_WAITING, 0, LAB_UNREPORTED);
     assert(lab_tap(536, 46) == LAB_NONE);
-    tap(10);
-    assert(control(10).selected == 1 && draw() == dark);
+    tap(9);
+    assert(control(9).selected == 1 && draw() == dark);
     lab_set_phone(LAB_PHONE_RETRY, 0, LAB_UNREPORTED);
     assert(lab_tap(536, 46) == LAB_RESUME_PHONE);
     lab_set_phone(LAB_NO_PHONE, 0, LAB_UNREPORTED);
@@ -154,7 +189,7 @@ int main(void)
     assert(!lab_control(9, &unused) && lab_tap(264, 308) == LAB_NONE);
     tap(0);
     lab_set_phone(LAB_PHONE_WAITING, 15, LAB_UNREPORTED);
-    assert(!lab_control(10, &unused) && lab_tap(328, 306) == LAB_NONE);
+    assert(!lab_control(9, &unused) && lab_tap(328, 306) == LAB_NONE);
     lab_set_phone(LAB_PHONE_RETRY, 15, LAB_UNREPORTED);
     lab_set_gps(LAB_GPS_WAITING, NULL);
     assert(lab_tap(328, 306) == LAB_NAVIGATION && !lab_showing_gps());
@@ -201,7 +236,7 @@ int main(void)
     assert(lab_volume() == 0);
     tap(8);
     lab_set_phone(LAB_PHONE_WAITING, 7, LAB_UNREPORTED);
-    assert(lab_tap(264, 308) == LAB_NONE && !lab_control(9, &unused));
+    assert(lab_tap(264, 308) == LAB_NONE && !lab_control(8, &unused));
     lab_set_phone(LAB_NO_PHONE, 0, LAB_UNREPORTED);
     assert(lab_tap(120, 300) == LAB_PLAY_AVI && lab_volume() == 6);
     lab_set_player(LAB_USB_MISSING);

@@ -15,7 +15,7 @@ import time
 from aa_phone import (INPUT, MEDIA, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK, SPEECH, Session,
                       decode_key, decode_touch, fields, make_identity)
 from aausb import finish_projection, prepare_guest
-from aoa_peer import Phone, phone_guest
+from aoa_peer import Phone, phone_guest, usb_device
 from boot import capture, rpc, tap, wait_ticks, wait_uart
 from guest_io import check_bursts
 from projection import check_audio_link
@@ -60,10 +60,10 @@ def allow_window_close(vm, log, check):
         watcher.join()
 
 
-def buttons(x, y, navigating, reconnected):
+def buttons(x, y, navigating):
     if 30 <= x < 245 and 19 <= y < 73:
         return "dashboard"
-    if reconnected and not navigating and 262 <= x < 498 and 19 <= y < 73:
+    if not navigating and 262 <= x < 498 and 19 <= y < 73:
         return "unplug"
     if 360 <= y < 448:
         if navigating:
@@ -71,7 +71,7 @@ def buttons(x, y, navigating, reconnected):
         if 30 <= x < 382:
             return "sound"
         if 410 <= x < 770:
-            return "exit" if reconnected else "unplug"
+            return "end"
     return None
 
 
@@ -79,7 +79,7 @@ class DemoPhone(Session):
     pressed = choice = held_key = None
     pending_tones = 0
     playing = False
-    navigating = reconnected = False
+    navigating = False
 
     def phone_key(self, report):
         code, down = decode_key(report)
@@ -119,10 +119,9 @@ class DemoPhone(Session):
                 continue
             action, x, y = decode_touch(message[3])
             if action == 0:
-                self.pressed = buttons(x, y, self.navigating, self.reconnected)
+                self.pressed = buttons(x, y, self.navigating)
             elif action == 1:
-                if (self.pressed is not None
-                        and buttons(x, y, self.navigating, self.reconnected) == self.pressed):
+                if self.pressed is not None and buttons(x, y, self.navigating) == self.pressed:
                     self.choice = self.pressed
                 self.pressed = None
 
@@ -146,6 +145,10 @@ def check_screen(vm, directory, index):
     elif index == "radio":
         # The Android Auto shortcut and the selected FM 103.2 button.
         samples = [(445, 46, (111, 240, 204)), (344, 307, (111, 240, 204))]
+    elif index == "ended":
+        # The inactive link, relaunch button, selected preset and speaker instead of mute.
+        samples = [(211, 62, (172, 194, 203)), (445, 46, (111, 240, 204)),
+                   (344, 307, (111, 240, 204)), (744, 190, (37, 70, 72))]
     elif index in ("stopped", "playing", "paused"):
         # A distinct letter in each status and the enabled play/pause button.
         x, y = {"stopped": (216, 224), "playing": (263, 223), "paused": (260, 224)}[index]
@@ -187,15 +190,19 @@ def run(qemu, image, directory, display, check):
     wav = directory / "sound.wav"
     audio = "sdl" if display else "wav,path=" + str(wav).replace(",", ",,")
     command = board_command(qemu, kernel, disk, display, audio=audio, mic_tone=True)
-    sessions, goodbye = 0, False
+    sessions = plugs = start = 0
+    attach = True
     with phone_guest(command, directory, log) as (vm, sock), allow_window_close(vm, log, check):
-        while not goodbye:
-            wait_uart(log, b"LAB AAU attach peer\n", count=sessions + 1, timeout=45, vm=vm)
+        while True:
+            if attach:
+                plugs += 1
+                wait_uart(log, b"LAB AAU attach peer\n", count=plugs, timeout=45, vm=vm)
+                rpc(vm, "device_add", **usb_device())
+            start = wait_uart(log, b"LAB projection session start\n", start=start,
+                              timeout=45 if check else None, vm=vm)
             picture = 2 if sessions else 0
             with Phone(path=sock) as phone:
-                rpc(vm, "device_add", **phone.device())
                 session = DemoPhone(phone, context)
-                session.reconnected = sessions > 0
                 session.connect()
                 session.open_input(PHONE_KEYS)
                 session.open_channel(PLAYBACK)
@@ -210,7 +217,7 @@ def run(qemu, image, directory, display, check):
                     tap(vm, 200, 400)
                 completed = 0
                 resumed = False
-                while (choice := session.wait_button(check)) not in ("exit", "unplug"):
+                while (choice := session.wait_button(check)) not in ("end", "unplug"):
                     if choice == "dashboard":
                         if check and (completed != 2 or resumed):
                             raise RuntimeError("Unexpected dashboard request")
@@ -263,36 +270,39 @@ def run(qemu, image, directory, display, check):
                         if session.navigating:
                             tap(vm, 400, 400)
                         elif resumed:
-                            # Unplug with each of the two buttons, then finish on the third session.
-                            tap(vm, *((380, 46) if sessions == 1 else (600, 400)))
+                            tap(vm, *((380, 46) if sessions < 2 else (600, 400)))
                         elif completed == 1:
                             tap(vm, 200, 400)  # Reopen the microphone on the same connection.
                         else:
                             tap(vm, 136, 46)
                 if check and not resumed:
                     raise RuntimeError("The phone exited before the return from the dashboard")
-                goodbye = choice == "exit"
-                if check and goodbye != (sessions == 2):
+                attach = choice == "unplug"
+                if check and attach != (sessions < 2):
                     raise RuntimeError(f"Unexpected end of session {sessions + 1}: {choice}")
-                if goodbye:
+                sessions += 1
+                if attach:
+                    rpc(vm, "device_del", id="peer")
+                    wait_uart(log, b"LAB projection disconnect 1167\n", count=plugs, vm=vm)
+                else:
                     session.goodbye()
-                rpc(vm, "device_del", id="peer")
-                wait_uart(log, b"LAB projection session -2\n" if goodbye else b"LAB projection disconnect 1167\n",
-                          count=1 if goodbye else sessions + 1, vm=vm)
-            sessions += 1
-        finish_projection(vm, log, stick, sessions)
-        if check:
-            tap(vm, 714, 46)
-            wait_uart(log, b"LAB projection released\n", vm=vm)
-            wait_uart(log, b"LAB projection quit\n", vm=vm)
-        else:
-            print("Choose Quitter or close the QEMU window to finish.", flush=True)
-            vm.wait()
+                    wait_uart(log, b"LAB projection session -2\n", count=sessions - plugs + 1, vm=vm)
+            if check and not attach:
+                check_screen(vm, directory, "ended")
+                if sessions == 4:
+                    break
+                tap(vm, 536, 46)
+                tap(vm, 536, 46)  # Only the first tap can arm the retry.
+        rpc(vm, "device_del", id="peer")
+        finish_projection(vm, log, stick, plugs)
+        tap(vm, 714, 46)
+        wait_uart(log, b"LAB projection released\n", vm=vm)
+        wait_uart(log, b"LAB projection quit\n", vm=vm)
     if not display:
         check_bursts(wav, [(400, 500), (400, 500), (300, 80), (500, 80), (750, 80)] * sessions)
     if check:
         print("PASS: five projected screens, synthetic microphone, navigation, radio, media keys, "
-              f"{sessions - 1} reconnects and USB handback")
+              f"{plugs - 1} cable reconnects, {sessions - plugs} dashboard relaunch and USB handback")
 
 
 if __name__ == "__main__":
