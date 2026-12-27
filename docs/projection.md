@@ -1,6 +1,6 @@
 # Try wired projection in Windows CE
 
-Use a simulated phone to test the [Media Nav Android Auto core](https://github.com/EllieCZSK/medianav-android-auto/tree/2104a4322d5b96d3e65e9abd85e091792e55397d) on a PC. Switch between projection and the lab radio, hear a test tone, interrupt the cable and reconnect without rebooting Windows CE. The phone renders the lab's own French controls. No Android device, Google app, host microphone or physical USB port participates.
+Use a simulated phone to test the [Media Nav Android Auto core](https://github.com/EllieCZSK/medianav-android-auto/tree/2104a4322d5b96d3e65e9abd85e091792e55397d) on a PC. Switch between projection and the lab radio, hear a test tone, interrupt the cable and reconnect without rebooting Windows CE. The default demo needs no Android device, Google app, host microphone or physical USB port. To run Android apps, use the [optional AARE setup](#project-from-an-android-emulator).
 
 ![The simulated phone in CE with Voir le poste, Tester le son et le micro and Simuler la coupure](projection.png)
 
@@ -68,7 +68,7 @@ make test-projection-demo IMAGE=private/NK.bin
 
 | Target | What success establishes |
 | --- | --- |
-| `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. |
+| `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. Socket pairs and a mock ADB client check the Android relay and cleanup. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
 | `test-projection` | The three disconnection scenarios each run two sessions in one boot. The checks cover the client identity, eight advertised services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. Separate runs check audio during screen changes, between announcements and across disconnections. |
 | `test-projection-demo` | The five phone screens span multiple transfers. Automated taps test the audio link twice per connection and visit the radio and media tabs. The first session also opens navigation. The host checks 12 pairs of microphone packets per test, microphone closure, all ten output tones, screen pixels, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
@@ -125,6 +125,35 @@ Expect a certificate refusal followed by `PASS: AARE with CE`. In a disposable f
 
 Keep the [GPL-3.0 source](https://github.com/prototux/AARE/blob/9a82bb056faf87413f98d423982bdc592669ccd6/LICENSE), toolchain and generated classes in your local build. They retain their own licences. The normal demo and `make test` run without this optional toolchain.
 
+## Project from an Android emulator
+
+Use the [AARE Android app](https://github.com/prototux/AARE/releases/tag/v1.6.0) to run a media player or a Car App Library sample in a second VM. AARE draws the screen. Windows CE decodes it and sends taps and button presses back. This path uses AARE's [developer server](https://github.com/prototux/AARE/wiki/Developers#testing-without-a-car-the-desktop-head-unit). Google's Android Auto app has separate head unit requirements and is outside this test.
+
+![AARE's app list displayed in Windows CE with Auxio and the AndroidX navigation sample installed](projection-aare-app.png)
+
+**Use only an isolated, disposable Android instance without personal accounts or data.** The guest does not verify the phone's certificate chain. AARE remembers a head unit for the developer connection. Pairing here can replace a previous test receiver's identity.
+
+1. Prepare the [CE demo](#build-the-demo) and a local Linux ADB server with access to the Android VM. Install AARE in the VM. The JVM test and its build tools are optional.
+2. In AARE settings enable **Head unit server**. Leave **Accept from the network** and phone screen sharing off. Disconnect any other receiver. Use a short private temporary path if ADB reports a Unix socket path limit.
+3. Set the exact serial of the disposable VM. Replace the example below. Check that the first command using ADB reports `device`.
+
+   ```sh
+   export AARE_DEVICE=emulator-5554
+   adb -s "$AARE_DEVICE" get-state
+   make demo-aare-app IMAGE=private/NK.bin
+   ```
+
+4. The first connection normally closes. Compare the 16 hexadecimal digits shown by AARE with the start of the printed SHA-256 fingerprint. Only if they match, tap **Trust** in AARE, then press Enter in the terminal. If there is no matching prompt, cancel with Ctrl+C. A fresh CE boot reuses the same identity for this one retry.
+5. Wait for AARE's dashboard and open the app list. Select the exit tile to return to the CE dashboard. **Android Auto** returns to the same session. Close the QEMU window to finish. Turn off the developer server and forget the test receiver in AARE or discard the VM.
+
+The [relay](../tests/aare_app.py) forwards one private Unix socket through ADB to `localabstract:aare_hu`. It translates the USB fixture's length prefixes and leaves the projection stream intact. The ADB server must share the host filesystem with the relay. The relay removes its own forward and temporary CE files on exit. Each new run generates a fresh identity, so AARE may report a changed certificate.
+
+### Results with Android 9
+
+On Android-x86 9.0-r2 with AARE 1.6.0, [Auxio 4.1.5](https://github.com/OxygenCobalt/Auxio/releases/tag/v4.1.5) indexed two local test signals. After starting playback in Auxio, **Médias** in CE could pause, advance and go back. Android's media session confirmed the state and file changes. CE received playback status. This run carried no Auxio sound. Android's [playback capture API](https://developer.android.com/media/platform/av-capture#capture_audio_playback) starts at Android 10.
+
+The [AndroidX Navigation Sample](https://github.com/android/car-samples/tree/03440d5e974a060d0216b5e02a7fe3c46b7b9469/car_app_library/navigation) ran as a separate mobile debug app. It needed location permission and a GPS provider. This VM lacked one, so a test provider supplied the interface without reporting a position. **Accueil → Navigation** reopened the sample. **Favorites → Home → Continue to route** displayed changing distances, turns and lanes in CE. The route and drawing come from the sample. This checks neither live positioning nor Google Maps.
+
 ## What runs where
 
 | Component | Role |
@@ -141,7 +170,7 @@ With speech first, the original code selected a 16 kHz clock in the guest and th
 
 ## Limits
 
-This is a controlled interoperability fixture. Only use the generated peer and trusted media. The upstream guest core does not verify the phone's certificate chain. This setup cannot establish trust with a real phone.
+This is a controlled interoperability fixture. Use trusted media and only the local test peers or a disposable Android VM. The upstream guest core does not verify the phone's certificate chain. This setup cannot establish trust with a real phone.
 
 The decoder expects complete 800 × 480 Baseline access units in Annex B format with limited-range BT.601 colour. After a focus change it needs fresh SPS/PPS parameters, either separately or with the first IDR keyframe. It skips dependent pictures that arrive too early. The protocol acknowledges decoding or discarding a message before CE paints the screen. Acknowledgement rates alone cannot establish sustained 30 fps playback.
 

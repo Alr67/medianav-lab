@@ -20,7 +20,8 @@ EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl \
-        wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo test-aare
+        wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo test-aare \
+        demo-aare-app
 test: build/ui-test build/rgb565-test
 	./build/ui-test
 	./build/rgb565-test
@@ -172,6 +173,7 @@ test-aausb: build/aausb-check.exe build/aau.dll
 
 test-aoa-peer: test-ehci
 	PYTHONPATH=rom $(PYTHON) -B tests/aoa_peer.py "$(QEMU)" build/ehci.bin
+	PYTHONPATH=rom $(PYTHON) -B tests/test_aare_app.py
 
 test-projection: build/projection.exe build/aau.dll build/recovery-check.exe web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
@@ -183,6 +185,10 @@ test-aare: build/projection.exe build/aau.dll build/phone.h264 web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	bash tests/aare/build.sh "$(AARE)"
 	PYTHONPATH=rom $(PYTHON) -B tests/aare_projection.py "$(QEMU)" "$(IMAGE)" "$$(cat build/aare/classpath.txt)"
+
+demo-aare-app: build/projection.exe build/aau.dll
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/aare_app.py "$(QEMU)" "$(IMAGE)" "$${AARE_DEVICE:?Set AARE_DEVICE to the Android test serial}"
 
 build/phone-screen: tests/phone_screen.c app/raster.c $(HEADERS) | build
 	$(CC) $(CFLAGS_LAB) $(filter %.c,$^) -o $@
