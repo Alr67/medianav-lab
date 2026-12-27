@@ -75,7 +75,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(run.board_command(qemu, kernel, None, False), expected)
         disk = self.write("a,snapshot=off .img", b"x")
         command = run.board_command(qemu, kernel, disk, True)
-        self.assertEqual(command[command.index("-display") + 1], "sdl")
+        self.assertEqual(command[command.index("-display") + 1], "sdl,show-cursor=on")
         self.assertEqual(command[-2:], [
             "-drive",
             f"if=sd,file={self.root}/a,,snapshot=off .img,format=raw,snapshot=on",
@@ -97,7 +97,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(self.boot("--desktop", "--display", "--sound")[0], 0)
         command = vm.call_args.args[0]
         self.assertEqual(command[command.index("-device") + 1], "loader,addr=0xffc94,data=1,data-len=2")
-        self.assertEqual(command[command.index("-display") + 1], "sdl")
+        self.assertEqual(command[command.index("-display") + 1], "sdl,show-cursor=on")
         self.assertIn("sdl,out.buffer-length=10667,out.frequency=48000", command)
         self.assertIn("medianav", command)
         self.assertIn("shift=1,align=on", command)

@@ -61,7 +61,8 @@ def board_command(qemu: Path, kernel: Path, disk: Path | None, display: bool,
     command = [
         str(qemu.resolve()), "-M", machine,
         "-no-user-config", "-nodefaults",
-        "-display", "sdl" if display else "none", "-monitor", "none", "-serial", "none",
+        "-display", "sdl,show-cursor=on" if display else "none",
+        "-monitor", "none", "-serial", "none",
         "-nic", "none", "-no-reboot", "-kernel", str(kernel.resolve()),
         "-icount", clock, "-audio", f"{audio},out.frequency=48000",
     ]
