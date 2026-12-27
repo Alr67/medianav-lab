@@ -219,6 +219,8 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
                 projection_volume();
             if (action == LAB_RESUME_PHONE)
                 projection_resume();
+            if (action >= LAB_PREVIOUS && action <= LAB_NEXT)
+                projection_media(action - LAB_PREVIOUS);
 #endif
             if (action == LAB_QUIT) {
                 DestroyWindow(hwnd);

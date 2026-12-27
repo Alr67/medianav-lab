@@ -32,13 +32,18 @@ With existing checkouts, set `BEARSSL`, `H264BSD`, `AA`, `RETRO` and `WINCE_SDK`
 Start at low speaker volume. Wait for **Téléphone simulé**. The first boot includes a pause while CE prepares the USB driver.
 
 1. Choose **Tester le son**. The waveform changes and the phone sends half a second of 400 Hz audio. Choose **Rejouer le son** to repeat.
-2. Choose **Voir le poste → Radio → FM 103,2**. Under **Audio téléphone**, change the volume with **−** and **+**. Use **Couper** to mute or **Rétablir** to restore the previous level. Touch **Android Auto** in the top bar, then **Rejouer le son** to hear the difference.
-3. Choose **Simuler la coupure**. The dashboard reappears without the phone shortcut. The phone reconnects automatically on the same port. Look for **De retour !** and the green button.
-4. Choose **Terminer**. The phone ends the session and CE reads a marker from a separate read-only USB stick. The dashboard still shows **FM 103,2**. Choose **Quitter** or close the QEMU window to finish.
+2. Choose **Voir le poste → Radio → FM 103,2**. Under **Audio téléphone**, change the volume with **−** and **+**. Use **Couper** to mute or **Rétablir** to restore the previous level.
+3. Open **Médias**. Tap **Précédent**, **Lecture / pause** and **Suivant**. The simulated phone sends back a short low, medium or high tone for each command. Return to **Radio** and touch **Android Auto** in the top bar.
+4. Choose **Simuler la coupure**. The dashboard reappears without the phone shortcut. The phone reconnects automatically on the same port. Look for **De retour !** and the green button.
+5. Choose **Terminer**. The phone ends the session and CE reads a marker from a separate read-only USB stick. The dashboard still shows **FM 103,2**. Choose **Quitter** or close the QEMU window to finish.
 
 ![The lab radio with FM 103,2 selected, phone volume at 6, a Couper button and the Android Auto shortcut](projection-radio.png)
 
 The phone starts at **6/10**, about 4 dB below full output on the tested CE image. **0** is silent. The level applies to media, speech and alerts, including sound already queued in CE. It survives the simulated cable interruption and resets when the demo exits. It leaves the microphone and the PC's master volume alone.
+
+![The native media tab with the three buttons the simulated phone requested](projection-media.png)
+
+The phone decides which media buttons are available. Each tap sends one press and release while CE keeps the dashboard on screen. The demo uses 80 ms test signals at 300, 500 and 750 Hz. It has no music player or track list. If USB stalls, CE keeps at most one unsent command and discards it after one second. A new connection starts with no buttons until the phone requests them.
 
 During **Reprise...**, the dashboard stays usable until a new picture arrives. CE asks for a fresh stream once if the phone takes too long. If the second attempt also times out, choose **Réessayer**. Changing screens leaves the phone audio playing. Unplugging or ending the session discards queued phone audio. The lab radio simulates presets and produces no FM sound.
 
@@ -60,10 +65,12 @@ make test-projection-demo IMAGE=private/NK.bin
 | `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
 | `test-projection` | Each scenario runs two sessions in one boot. The checks cover the client identity, seven services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. A separate run checks audio during screen changes and disconnection. |
-| `test-projection-demo` | The four phone screens span multiple transfers. Automated taps switch to the radio and back before and after the interruption. The host checks distinctive pixels, two recorded tones, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
-| [`test-aare`](#check-against-a-second-phone-implementation) | A separate JVM runs AARE's phone protocol stack against the same CE binary. It rejects the wrong guest certificate, then verifies two connections, touch, speech, microphone data, day mode and video focus. |
+| `test-projection-demo` | The four phone screens span multiple transfers. Automated taps visit the radio and media tabs before and after the interruption. The host checks distinctive pixels, all eight recorded tones, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
+| [`test-aare`](#check-against-a-second-phone-implementation) | A separate JVM runs AARE's phone protocol stack against the same CE binary. It rejects the wrong guest certificate, then verifies two connections, touch, key reports, speech, microphone data, day mode and video focus. |
 
 For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=rom python3 -B tests/phone_demo.py build/qemu/qemu-system-mipsel private/NK.bin --display --check`. The WAV checks run in headless mode.
+
+The [media controls test](../tests/projection.py) tries no buttons, next only, all three and removal. A malformed request must leave the previous selection intact. When a blocked USB write clears, only a fresh press may reach the phone. The AARE test decodes the six key reports per session independently and verifies that the phone never regains video focus during the commands.
 
 The [timeout tests](../tests/projection.py) leave the phone plugged in with its microphone channel open. While the phone has stopped reading, the radio must accept a new preset and show **Reprise...** on demand. A second scenario resumes traffic briefly. Old taps must disappear and a press already sent must receive its release. The peer then stops reading again and sends one last ping response to force a write timeout in the [upstream driver](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/wince/aausb.c).
 
@@ -105,6 +112,7 @@ Keep the [GPL-3.0 source](https://github.com/prototux/AARE/blob/9a82bb056faf8741
 | [Simulated phone](../tests/aa_phone.py) | Python's TLS server checks the guest certificate. Both identities are generated for one run and removed with the temporary directory. The server key stays on the host. |
 | [QEMU accessory](../rom/usb-lab-aoa.c) | The optional `chardev` carries a four-byte big-endian size followed by 1 to 16,384 bytes. Each attachment gets its own private socket pair. No network listener is opened. |
 | [CE adapter](../tests/projection_wince.c) | The upstream USB driver, protocol core, BearSSL, audio module and [software video adapter](../projection/video.c) run as MIPS code. The dashboard requests video focus through `aa_video_focus`. CE sends keep-alive pings even while the radio is visible. |
+| [Media controls](../third_party/medianav-android-auto/media-keys.patch) | A build-only patch to `aa.c` advertises Android [media key codes](https://developer.android.com/reference/android/view/KeyEvent) 88, 85 and 87. The [binding parser](../projection/media_keys.c) accepts packed and unpacked lists, ignores unsupported codes and rejects incomplete requests. The upstream checkout stays unchanged. |
 | [Audio clock experiment](../third_party/medianav-android-auto/ce-audio.patch) | GNU patch writes a build-only copy of `audio.c`. The first speech or alert packet opens the 48 kHz media output before playing 16 kHz audio. The upstream checkout and [baseline test](development.md#test-simultaneous-speech-and-microphone-audio-in-ce) stay unchanged. |
 
 The CE window handles dashboard input independently of USB writes. A worker sends phone commands under the protocol lock. Two RGB565 buffers let the window copy the last complete picture while the guest decodes the next one. This costs an extra 750 KiB in the guest. The window can hold one pending gesture with its latest move. A press still waiting to be sent after one second expires. A release for an already transmitted press can still go through. Leaving projection clears pending touches. A frozen phone screen still needs a working peer or a driver timeout to return to the dashboard.

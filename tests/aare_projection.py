@@ -83,6 +83,17 @@ def exercise(qemu, image, classpath, directory, *, refuse):
                     wait(b"NIGHT false")
                     tap(vm, 400, 300)
                 expect_screen(vm, directory, "connected radio", screens["connectedPreset"])
+                jvm = directory / f"jvm-{2 * i}.log"
+                focus = jvm.read_bytes().count(b"FOCUS ")
+                tap(vm, 460, 430)
+                expect_screen(vm, directory, "media tab", screens["media"])
+                for x, key in ((108, 88), (264, 85), (420, 87)):
+                    tap(vm, x, 308)
+                    wait(f"KEY {key} false".encode())
+                tap(vm, 300, 430)
+                expect_screen(vm, directory, "radio after media keys", screens["connectedPreset"])
+                if jvm.read_bytes().count(b"FOCUS ") != focus:
+                    raise RuntimeError("Video focus changed during the media controls")
                 tap(vm, 536, 46)
                 check_screen(vm, directory, 2 * i + 1)
                 tap(vm, 600, 400)
@@ -103,7 +114,8 @@ def exercise(qemu, image, classpath, directory, *, refuse):
     guest_io.check_speech(wav, count=2)
     if before != guest_io.sha256(stick):
         raise RuntimeError("The read-only USB image changed")
-    print("PASS: AARE with CE, touch, speech, microphone, day mode, radio, reconnect and USB handback")
+    print("PASS: AARE with CE, touch, media keys, speech, microphone, day mode, radio, reconnect "
+          "and USB handback")
 
 
 if __name__ == "__main__":

@@ -71,7 +71,9 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
         require(response.channelsCount == 7)
         channels = response.channelsList.map { service ->
             when {
-                service.hasInputSourceService() -> InputChannel(service, this)
+                service.hasInputSourceService() -> InputChannel(service, this).also {
+                    check(it.keycodes.sorted() == listOf(85, 87, 88))
+                }
                 service.hasSensorSourceService() -> SensorChannel(service, this)
                 service.hasMediaSourceService() -> MicrophoneChannel(service, this).also { mic = it }
                 service.mediaSinkService.videoConfigsCount > 0 -> VideoChannel(service, this).also { video = it }
@@ -91,7 +93,7 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
 
     override fun onClosed(session: AapSession, reason: String, error: Throwable?) {
         // AARE also reports a null error when its goodbye request times out.
-        passed = session.closedDuring == AapSession.State.RUNNING && packets == 24 && ended &&
+        passed = session.closedDuring == AapSession.State.RUNNING && packets == 24 && keys == 6 && ended &&
             (if (index == 1) error is IOException else error == null && reason == "session ended")
         done.countDown()
     }
@@ -142,12 +144,29 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
         }
     }
 
+    // Previous, play/pause, next from the native media tab, each as one down and one up report.
+    private var keys = 0
+    private var keyTime = 0L
+    private fun onKey(report: InputReport) {
+        check(!video.focused && !report.hasTouchEvent() && keys < 6)
+        check(report.hasTimestamp() && report.timestamp >= keyTime)
+        keyTime = report.timestamp
+        val key = report.keyEvent.keysList.single()
+        check(key.keycode == intArrayOf(88, 85, 87)[keys / 2])
+        check(key.hasDown() && key.down == (keys % 2 == 0))
+        check(!key.longpress && key.metastate == 0)
+        keys++
+        println("KEY ${key.keycode} ${key.down}")
+    }
+
     private var pressed = false
     private var ended = false
     override fun onInput(report: InputReport) {
+        if (report.hasKeyEvent()) return onKey(report)
         val event = report.touchEvent
         val p = event.pointerDataList.single()
         println("TOUCH ${event.action} ${p.x} ${p.y}")
+        check(video.focused)
         if (event.action == ACTION_DOWN) pressed = true
         if (event.action != ACTION_UP) return
         check(pressed)

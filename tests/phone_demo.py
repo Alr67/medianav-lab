@@ -12,14 +12,15 @@ import tempfile
 import threading
 import time
 
-from aa_phone import CONTROL, INPUT, SPEECH, Session, decode_touch, make_identity
+from aa_phone import CONTROL, INPUT, MEDIA, MEDIA_KEYS, SPEECH, Session, decode_key, decode_touch, fields, make_identity
 from aausb import prepare_guest
 from aoa_peer import Phone
 from boot import capture, insert_stick, rpc, tap, wait_ticks, wait_uart
-from guest_io import check_speech
+from guest_io import check_bursts
 from run import ROOT, board_command, install_exit_handlers
 
 BUILD = ROOT / "build"
+FEEDBACK = {88: 300, 85: 500, 87: 750}
 
 
 @contextmanager
@@ -69,14 +70,39 @@ def buttons(x, y):
 
 
 class DemoPhone(Session):
-    pressed = choice = None
+    pressed = choice = held_key = None
+    pending_tones = 0
+
+    def media_key(self, report):
+        code, down = decode_key(report)
+        if down and self.held_key is None:
+            self.held_key = code
+            return
+        if down or self.held_key != code:
+            raise RuntimeError("Unpaired media key")
+        self.held_key = None
+        # Return a short stereo test signal from the phone for each completed command.
+        half = 24000 // FEEDBACK[code]
+        cycle = struct.pack(f"<{4 * half}h", *([2048] * (2 * half) + [-2048] * (2 * half)))
+        pcm = cycle * (3840 // (2 * half))
+        self.send(MEDIA, 0, struct.pack(">Q", time.monotonic_ns() // 1000) + pcm)
+        self.pending_tones += 1
+        print(f"Phone received key {code}, returning {FEEDBACK[code]} Hz", flush=True)
 
     def recv(self):
         # A tap can arrive while we wait for the guest to acknowledge a frame.
         while True:
             message = super().recv()
+            # A focus change can arrive before feedback is acknowledged.
+            if self.pending_tones and message[:3] == (MEDIA, False, 0x8004):
+                self.check_ack(MEDIA, message[3])
+                self.pending_tones -= 1
+                continue
             if message[:3] != (INPUT, False, 0x8001):
                 return message
+            if 4 in fields(message[3]):
+                self.media_key(message[3])
+                continue
             action, x, y = decode_touch(message[3])
             if action == 0:
                 self.pressed = buttons(x, y)
@@ -91,16 +117,21 @@ class DemoPhone(Session):
             if check and time.monotonic() > deadline:
                 raise TimeoutError("The simulated phone did not receive the tap")
             select.select([self.peer.socket], [], [], 0.4)
-            self.send(CONTROL, 11, b"\x08\x01")
-            self.expect(CONTROL, 12)
+            self.ping()
         choice, self.choice = self.choice, None
         return choice
+
+    def ping(self):
+        self.send(CONTROL, 11, b"\x08\x01")
+        self.expect(CONTROL, 12)
 
 
 def check_screen(vm, directory, index):
     if index == "radio":
         # The Android Auto shortcut and the selected FM 103.2 button.
         samples = [(445, 46, (111, 240, 204)), (344, 307, (111, 240, 204))]
+    elif index == "media":
+        samples = [(445, 46, (111, 240, 204)), (190, 307, (111, 240, 204)), (418, 410, (37, 70, 72))]
     else:
         # The button and the taller waveform bar distinguish all four screens.
         accent = (99, 233, 195) if index >= 2 else (145, 193, 255)
@@ -145,8 +176,9 @@ def run(qemu, image, directory, display, check):
             rpc(vm, "device_add", **phone.device())
             session = DemoPhone(phone, context)
             session.connect()
-            session.open_input()
+            session.open_input(MEDIA_KEYS)
             session.start_media(SPEECH)
+            session.start_media(MEDIA)
             session.start_video()
             session.send_video(frames[2 * i])
             if check:
@@ -163,6 +195,14 @@ def run(qemu, image, directory, display, check):
                         tap(vm, 136, 46)  # A repeated tap must leave the dashboard open.
                         tap(vm, 300, 430)
                         tap(vm, 400, 300)
+                        check_screen(vm, directory, "radio")
+                        tap(vm, 460, 430)
+                        check_screen(vm, directory, "media")
+                        for x in (108, 264, 420):
+                            tap(vm, x, 308)
+                            session.ping()
+                            wait_ticks(vm, 440)
+                        tap(vm, 300, 430)
                         check_screen(vm, directory, "radio")
                         tap(vm, 536, 46)
                     session.expect_focus(True, unsolicited=True, interactive=not check)
@@ -197,9 +237,9 @@ def run(qemu, image, directory, display, check):
             print("Choose Quitter or close the QEMU window to finish.", flush=True)
             vm.wait()
     if not display:
-        check_speech(wav, count=2)
+        check_bursts(wav, [(400, 500), (300, 80), (500, 80), (750, 80)] * 2)
     if check:
-        print("PASS: four projected screens, radio round trips, reconnect and USB handback")
+        print("PASS: four projected screens, radio, media keys, reconnect and USB handback")
 
 
 if __name__ == "__main__":

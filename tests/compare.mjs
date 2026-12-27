@@ -48,8 +48,8 @@ if (process.argv[2] === "--reference") {
 }
 if (process.argv[2] === "--projection") {
   const home = screenDigest(nextFrame(null));
-  function withPhone(status) {
-    lab.lab_set_phone(status);
+  function withPhone(status, keys = 0) {
+    lab.lab_set_phone(status, keys);
     return screenDigest(frame());
   }
   const ready = withPhone(1);
@@ -62,7 +62,10 @@ if (process.argv[2] === "--projection") {
   const waiting = withPhone(2), retry = withPhone(3), radio = withPhone(0);
   const preset = screenDigest(nextFrame([400, 300]));
   const connectedPreset = withPhone(1);
-  console.log(JSON.stringify({ home, ready, steps, muted, waiting, retry, radio, preset, connectedPreset }));
+  const noKeys = screenDigest(nextFrame([460, 430]));
+  const nextOnly = withPhone(1, 4), media = withPhone(1, 7);
+  console.log(JSON.stringify({ home, ready, steps, muted, waiting, retry, radio, preset, connectedPreset,
+                               noKeys, nextOnly, media }));
   process.exit(0);
 }
 if (process.argv[2] === "--gps") {

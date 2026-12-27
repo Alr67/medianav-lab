@@ -8,5 +8,6 @@ int projection_draw(unsigned short *pixels);
 int projection_touch(int action, int x, int y);
 void projection_night(int enabled);
 void projection_volume(void);
+void projection_media(unsigned slot);
 void projection_resume(void);
 void projection_tick(void);

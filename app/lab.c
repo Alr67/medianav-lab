@@ -32,6 +32,7 @@ static struct {
     enum Page page;
     enum LabPlayer player;
     enum LabPhone phone;
+    unsigned media_keys;
     enum LabGps gps;
     LabPosition position;
     int volume, unmuted, preset, playing, daylight, mkv;
@@ -47,6 +48,7 @@ void lab_reset(void)
     state.daylight = 0;
     state.player = LAB_SIMULATED;
     state.phone = LAB_NO_PHONE;
+    state.media_keys = 0;
     state.gps = LAB_GPS_OFF;
     state.mkv = 0;
 }
@@ -56,9 +58,10 @@ void lab_set_player(enum LabPlayer player)
     state.player = player;
 }
 
-void lab_set_phone(enum LabPhone phone)
+void lab_set_phone(enum LabPhone phone, unsigned media_keys)
 {
     state.phone = phone;
+    state.media_keys = phone == LAB_PHONE_READY || phone == LAB_PHONE_RETRY ? media_keys & 7 : 0;
 }
 
 void lab_set_gps(enum LabGps status, const LabPosition *position)
@@ -81,12 +84,21 @@ int lab_showing_gps(void)
 
 static int usb_page(void)
 {
-    return state.page == MEDIA && state.player != LAB_SIMULATED;
+    return state.page == MEDIA && !state.phone && state.player != LAB_SIMULATED;
 }
 
 static int first_page_action(void)
 {
-    return state.phone ? MUTE + !usb_page() : PHONE;
+    return state.phone ? MUTE + 1 : PHONE;
+}
+
+static int media_slot(int index)
+{
+    /* Unbound keys leave a gap on screen, but the control list must be contiguous. */
+    for (int slot = 0; slot < 3; ++slot)
+        if ((state.media_keys & (1u << slot)) && index-- == 0)
+            return slot;
+    return -1;
 }
 
 int lab_volume(void)
@@ -119,7 +131,7 @@ int lab_control(int index, LabControl *control)
         *control = (LabControl){{435, 19, 198, 54},
                                 state.phone == LAB_PHONE_WAITING ? "Reprise..." :
                                 state.phone == LAB_PHONE_RETRY ? "Réessayer" : "Android Auto", -1};
-    } else if (index == MUTE && state.phone && !usb_page()) {
+    } else if (index == MUTE && state.phone) {
         *control = (LabControl){{650, 168, 104, 54}, state.volume ? "Couper" : "Rétablir", -1};
     } else {
         int action;
@@ -147,6 +159,18 @@ int lab_control(int index, LabControl *control)
                                     action == state.preset};
             break;
         case MEDIA:
+            if (state.phone) {
+                static const LabControl commands[] = {
+                    {{46, 276, 124, 63}, "Précédent", -1},
+                    {{178, 276, 167, 63}, "Lecture / pause", -1},
+                    {{353, 276, 123, 63}, "Suivant", -1},
+                };
+                int slot = media_slot(action);
+                if (slot < 0)
+                    return 0;
+                *control = commands[slot];
+                break;
+            }
             if (action != 0)
                 return 0;
             *control = (LabControl){{46, 276, 175, 63}, usb_page() ? "Lire la vidéo" :
@@ -195,6 +219,8 @@ enum LabAction lab_tap(int x, int y)
             state.page = HOME;
         else if (state.page == RADIO)
             state.preset = action - first_page_action();
+        else if (state.page == MEDIA && state.phone)
+            return LAB_PREVIOUS + media_slot(action - first_page_action());
         else if (state.page == MEDIA)
             state.playing = !state.playing;
         else if (state.page == DISPLAY_SETTINGS)
@@ -323,6 +349,12 @@ static void decorative_signal(void)
 static void action_button(int index, LabControl control)
 {
     LabRect r = control.bounds;
+    if (state.page == MEDIA && state.phone) {
+        int slot = media_slot(index - first_page_action());
+        round_fill(r, 11, slot == 1 ? p->accent : p->raised);
+        text(r.x + (slot == 2 ? 28 : 16), r.y + 38, BUTTON, control.label, slot == 1 ? p->on_accent : p->ink);
+        return;
+    }
     int highlighted = control.selected == 1 || (state.page == HOME && index == first_page_action()) ||
                       state.page == POSITION || state.page == MEDIA;
     Color ink = highlighted ? p->on_accent : p->ink;
@@ -413,6 +445,16 @@ static void primary(void)
         icon(RECEIVER, 439, 186, p->accent);
         break;
     case MEDIA:
+        if (state.phone) {
+            text(46, 128, CAPTION, "MÉDIAS DU TÉLÉPHONE", p->accent);
+            text(46, 192, DISPLAY, "Android Auto", p->ink);
+            text(47, 229, BODY, state.media_keys ? "Commandes envoyées au téléphone." :
+                                state.phone == LAB_PHONE_WAITING ? "Reprise en cours..." :
+                                "Commandes indisponibles.", p->low);
+            round_fill((LabRect){408, 155, 62, 62}, 16, p->tint);
+            icon(PLAYER, 439, 186, p->accent);
+            break;
+        }
         decorative_signal();
         text(46, 128, CAPTION, "MÉDIAS", p->accent);
         text(46, 192, DISPLAY, usb_page() ? "Vidéo USB" : "Lecteur", p->ink);

@@ -83,7 +83,7 @@ int main(void)
     tap(9);
     assert(control(9).selected == 1 && control(7).selected == 0);
     assert(draw() == dark);
-    lab_set_phone(LAB_PHONE_READY);
+    lab_set_phone(LAB_PHONE_READY, 0);
     assert(strcmp(control(4).label, "Baisser le volume du téléphone") == 0);
     assert(strcmp(control(5).label, "Augmenter le volume du téléphone") == 0);
     assert(strcmp(control(7).label, "Android Auto") == 0);
@@ -93,18 +93,18 @@ int main(void)
     tap(4);
     tap(8);
     assert(lab_volume() == 0 && strcmp(control(8).label, "Rétablir") == 0);
-    lab_set_phone(LAB_NO_PHONE);
-    lab_set_phone(LAB_PHONE_READY);
+    lab_set_phone(LAB_NO_PHONE, 0);
+    lab_set_phone(LAB_PHONE_READY, 0);
     tap(8);
     assert(lab_volume() == 5);
     tap(5);
-    lab_set_phone(LAB_PHONE_WAITING);
+    lab_set_phone(LAB_PHONE_WAITING, 0);
     assert(lab_tap(536, 46) == LAB_NONE);
     tap(10);
     assert(control(10).selected == 1 && draw() == dark);
-    lab_set_phone(LAB_PHONE_RETRY);
+    lab_set_phone(LAB_PHONE_RETRY, 0);
     assert(lab_tap(536, 46) == LAB_RESUME_PHONE);
-    lab_set_phone(LAB_NO_PHONE);
+    lab_set_phone(LAB_NO_PHONE, 0);
     assert(strcmp(control(4).label, "Baisser le volume de démo") == 0);
     assert(lab_tap(536, 46) == LAB_NONE && control(8).selected == 1);
     tap(9);
@@ -128,13 +128,13 @@ int main(void)
     for (int i = 0; i < 12; i++)
         tap(4);
     assert(lab_volume() == 0);
-    lab_set_phone(LAB_PHONE_READY);
+    lab_set_phone(LAB_PHONE_READY, 0);
     tap(8);
     assert(lab_volume() == 1);
     tap(8);
     tap(5);
     assert(lab_volume() == 1);
-    lab_set_phone(LAB_NO_PHONE);
+    lab_set_phone(LAB_NO_PHONE, 0);
 
     tap(3);
     assert(control(3).selected == 1 && control(7).selected == 1 && lab_night());
@@ -170,11 +170,23 @@ int main(void)
     assert(control(4).selected == 1 && control(5).selected == 0);
     assert(strcmp(control(7).label, "Lire la vidéo") == 0);
     assert(lab_tap(120, 300) == LAB_PLAY_AVI);
-    lab_set_phone(LAB_PHONE_READY);
-    assert(strcmp(control(8).label, "Lire la vidéo") == 0);
-    assert(lab_tap(120, 300) == LAB_PLAY_AVI && lab_tap(702, 195) == LAB_NONE);
-    assert(lab_volume() == 6);
-    lab_set_phone(LAB_NO_PHONE);
+    lab_set_phone(LAB_PHONE_READY, 0);
+    assert(!lab_control(9, &unused) && lab_tap(120, 300) == LAB_NONE);
+    lab_set_phone(LAB_PHONE_READY, 5);
+    assert(strcmp(control(9).label, "Précédent") == 0);
+    assert(strcmp(control(10).label, "Suivant") == 0 && !lab_control(11, &unused));
+    assert(lab_tap(108, 308) == LAB_PREVIOUS && lab_tap(420, 308) == LAB_NEXT);
+    assert(lab_tap(264, 308) == LAB_NONE);
+    lab_set_phone(LAB_PHONE_READY, 7);
+    assert(strcmp(control(10).label, "Lecture / pause") == 0);
+    assert(lab_tap(264, 308) == LAB_PLAY_PAUSE && lab_tap(420, 308) == LAB_NEXT);
+    tap(8);
+    assert(lab_volume() == 0);
+    tap(8);
+    lab_set_phone(LAB_PHONE_WAITING, 7);
+    assert(lab_tap(264, 308) == LAB_NONE && !lab_control(9, &unused));
+    lab_set_phone(LAB_NO_PHONE, 0);
+    assert(lab_tap(120, 300) == LAB_PLAY_AVI && lab_volume() == 6);
     lab_set_player(LAB_USB_MISSING);
     draw();
     tap(5);
@@ -191,6 +203,10 @@ int main(void)
     assert(lab_tap(120, 300) == LAB_PLAY_AVI);
     lab_reset();
     tap(2);
+    assert(strcmp(control(7).label, "Lire la démo") == 0);
+    lab_set_phone(LAB_PHONE_RETRY, 2);
+    assert(lab_tap(264, 308) == LAB_PLAY_PAUSE && !lab_control(10, &unused));
+    lab_set_phone(LAB_NO_PHONE, 0);
     assert(strcmp(control(7).label, "Lire la démo") == 0);
     return 0;
 }

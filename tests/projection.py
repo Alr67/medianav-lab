@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from aa_phone import CONTROL, MIC, SENSOR, SPEECH, VIDEO, Session, fields, make_identity
+from aa_phone import CONTROL, INPUT, MEDIA_KEYS, MIC, SENSOR, SPEECH, VIDEO, Session, fields, make_identity
 from aausb import prepare_guest
 from aoa_peer import Phone, expect_hangup
 from boot import button, expect_screen, insert_stick, release, rpc, tap, wait_ticks, wait_uart
@@ -90,6 +90,29 @@ def expect_night(session, enabled, subscribe=False):
         raise RuntimeError("Unexpected night mode")
 
 
+def test_media_keys(vm, directory, session, screens):
+    tap(vm, 460, 430)
+    expect_screen(vm, directory, "media without bindings", screens["noKeys"])
+    tap(vm, 264, 308)
+    session.bind_keys((87,))
+    expect_screen(vm, directory, "next only", screens["nextOnly"])
+    tap(vm, 108, 308)  # No previous button. Any key would break the next reply.
+    session.send(INPUT, 0x8002, b"\x0a\x02\x55\x80")  # Truncated second key.
+    if fields(session.expect(INPUT, 0x8003)).get(1) != (1 << 64) - 20:
+        raise RuntimeError("The invalid binding was not rejected")
+    tap(vm, 420, 308)
+    session.expect_key(87)
+    session.bind_keys(MEDIA_KEYS)
+    expect_screen(vm, directory, "all phone media keys", screens["media"])
+    for x, key in zip((108, 264, 420), MEDIA_KEYS):
+        tap(vm, x, 308)
+        session.expect_key(key)
+    session.bind_keys(())
+    expect_screen(vm, directory, "media after unbinding", screens["noKeys"])
+    tap(vm, 300, 430)
+    expect_screen(vm, directory, "radio after phone controls", screens["steps"][-1]["sha256"])
+
+
 def test_focus(vm, directory, session, frames, screens):
     def resume():
         tap(vm, 536, 46)
@@ -106,6 +129,7 @@ def test_focus(vm, directory, session, frames, screens):
         tap(vm, *step["tap"])
         expect_screen(vm, directory, f"dashboard after {step['tap']}", step["sha256"])
     expect_night(session, False)
+    test_media_keys(vm, directory, session, screens)
     ping = session.expect(CONTROL, 11)
     if not fields(ping).get(1):
         raise RuntimeError("Missing timestamp in the head unit's keep-alive")
@@ -144,6 +168,12 @@ def test_focus(vm, directory, session, frames, screens):
     session.expect_focus(True, unsolicited=True)
     session.expect_focus(False, unsolicited=True)
     session.send_video(keyframe)
+    screen("retry")
+    session.bind_keys(MEDIA_KEYS)
+    tap(vm, 460, 430)
+    tap(vm, 264, 308)
+    session.expect_key(85)
+    tap(vm, 300, 430)
     screen("retry")
     resume()
     session.send_video(keyframe)
@@ -213,6 +243,29 @@ def test_stalled_touch(vm, log, session):
     raise RuntimeError("The held gesture did not end after recovery")
 
 
+def test_stalled_media(vm, directory, log, session, screens):
+    tap(vm, 460, 430)
+    expect_screen(vm, directory, "media during USB stall", screens["media"], timeout=1.5)
+    tap(vm, 264, 308)
+    tap(vm, 108, 308)
+    wait_ticks(vm, 1200)
+    # Allow writes again. A late play/pause could restart a paused track.
+    for _ in range(24):
+        session.expect(MIC, 0)
+    tap(vm, 420, 308)
+    session.expect_key(87, allow_mic=True)
+    session.send(CONTROL, 12, b"\x08\x01")
+    stall_microphone(vm, log)
+    tap(vm, 264, 308)
+    wait_ticks(vm, 1200)
+    tap(vm, 108, 308)  # A fresh tap can replace an expired one before USB recovers.
+    session.expect_key(88, allow_mic=True)
+    session.send(CONTROL, 12, b"\x08\x01")
+    stall_microphone(vm, log)
+    tap(vm, 300, 430)
+    print("Matched fresh keys before and after USB recovery without replaying expired ones", flush=True)
+
+
 def run(qemu, image, directory, loss):
     stalled = loss != "unplug"
     context = make_identity(directory)
@@ -246,6 +299,7 @@ def run(qemu, image, directory, loss):
                 session.send_video(keyframe)
             expect_screen(vm, directory, "projection before timeout", digest)
             if loss == "read timeout":
+                session.bind_keys(MEDIA_KEYS)
                 session.focus(False)
                 expect_screen(vm, directory, "radio before stall", screens["steps"][-1]["sha256"])
             test_audio(session)
@@ -259,6 +313,7 @@ def run(qemu, image, directory, loss):
                 wait_uart(log, b"LAB projection write error 1460\n", timeout=30)
             else:
                 # The UI must work before the blocked write or read returns.
+                test_stalled_media(vm, directory, log, session, screens)
                 tap(vm, 400, 300)
                 expect_screen(vm, directory, "radio during USB stall", screens["connectedPreset"], timeout=1.5)
                 tap(vm, 110, 300)

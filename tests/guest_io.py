@@ -79,21 +79,27 @@ def check_tones(path):
 
 
 def check_speech(path, count=1):
+    check_bursts(path, [(400, 500)] * count)
+
+
+def check_bursts(path, bursts):
     frames = pcm(path)
     if any(left != right for left, right in frames):
-        raise RuntimeError("Expected mono speech on both channels")
+        raise RuntimeError("Expected the same signal on both channels")
     # The upstream audio module queues 200 ms of silence before the first buffer.
-    if abs(len(frames) - count * 33600) > 8 * count:
-        raise RuntimeError(f"Expected {count} speech bursts, got {len(frames)} frames")
-    for burst in range(count):
-        begin = burst * 33600
+    expected = sum((200 + ms) * 48 for _, ms in bursts)
+    if abs(len(frames) - expected) > 8 * len(bursts):
+        raise RuntimeError(f"Expected {expected} frames for {len(bursts)} bursts, got {len(frames)}")
+    begin = 0
+    for hz, ms in bursts:
         start = next((i for i in range(begin, len(frames)) if frames[i][0]), len(frames))
-        if abs(start - begin - 9600) > 8 * count:
-            raise RuntimeError(f"Unexpected speech timing at frame {start} of {len(frames)}")
-        tone = frames[start:start + 24000]
+        if abs(start - begin - 9600) > 8 * len(bursts):
+            raise RuntimeError(f"Unexpected burst timing at frame {start} of {len(frames)}")
+        tone = frames[start:start + ms * 48]
         edges = sum((a[0] > 0) != (b[0] > 0) for a, b in zip(tone, tone[1:]))
-        if abs(edges - 400) > 2:
-            raise RuntimeError(f"Expected 400 Hz speech test tone, got {edges} edges in 500 ms")
+        if abs(edges - 2 * hz * ms / 1000) > 2:
+            raise RuntimeError(f"Expected {hz} Hz, got {edges} edges in {ms} ms")
+        begin += (200 + ms) * 48
 
 
 def check_duplex(sound, playback):

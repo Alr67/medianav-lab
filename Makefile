@@ -119,11 +119,15 @@ build/video/%.o: $(H264BSD)/src/%.c $(wildcard $(H264BSD)/src/*.h) tests/include
 build/projection-audio.c: $(AA)/platform/windows/audio.c third_party/medianav-android-auto/ce-audio.patch | build
 	patch --batch --forward --fuzz=0 --reject-file=- --output=$@ $< < $(word 2,$^)
 
+build/projection-core.c: $(AA)/core/aa.c third_party/medianav-android-auto/media-keys.patch | build
+	patch --batch --forward --fuzz=0 --reject-file=- --output=$@ $< < $(word 2,$^)
+
 build/projection.exe: $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
                       projection/video.c projection/video.h projection/rgb565.c projection/rgb565.h \
+                      projection/media_keys.c projection/media_keys.h \
                       tests/include/memory.h tests/include/stdio.h \
                       $(H264BSD)/src/h264bsd_decoder.h $(H264_OBJECTS) \
-                      $(AA)/core/aa.c $(AA)/core/aa.h $(AA)/core/pb.c $(AA)/core/pb.h $(AA)/platform/windows/win.h \
+                      build/projection-core.c $(AA)/core/aa.h $(AA)/core/pb.c $(AA)/core/pb.h $(AA)/platform/windows/win.h \
                       build/projection-audio.c $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h \
                       build/bearssl/libbearssl.a build/libwave.a
 build/projection.exe: CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -I$(AA)/core -I$(AA)/platform/windows \
@@ -244,6 +248,8 @@ test-storage test-audio test-mic test-duplex test-gps:
 	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" "$(@:test-%=%)"
 
 test-aa: | build
+	$(CC) $(CFLAGS_LAB) -Iprojection -I$(AA)/core tests/media_keys.c projection/media_keys.c $(AA)/core/pb.c -o build/aa-keys
+	./build/aa-keys
 	$(CC) -O2 -I$(AA)/platform/wince $(AA)/tests/test_wait.c \
 	    $(AA)/platform/wince/wait.c $(AA)/platform/wince/night.c -o build/aa-wait
 	./build/aa-wait

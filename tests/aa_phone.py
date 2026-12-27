@@ -23,6 +23,7 @@ import tempfile
 import time
 
 CONTROL, INPUT, SENSOR, VIDEO, MEDIA, SPEECH, SYSTEM, MIC = range(8)  # channels
+MEDIA_KEYS = (88, 85, 87)  # Android previous, play/pause, next
 
 _FIRST, _LAST, _CHANNEL_CONTROL, _ENCRYPTED = 1, 2, 4, 8  # frame flags
 # Plaintext per frame: with the TLS overhead and headers it still fits one 16384-byte lab frame.
@@ -89,6 +90,17 @@ def decode_touch(body):
     event = fields(fields(body)[3])
     pointer = fields(event[1])
     return event[3], pointer[1], pointer[2]
+
+
+def decode_key(body):
+    report = fields(body)
+    _require(report.get(1, 0) > 0 and 3 not in report, "Expected a timestamped key report without touch")
+    keys = [fields(value) for number, value in _pairs(report[4]) if number == 1]
+    _require(len(keys) == 1, "Expected one key per report")
+    key = keys[0]
+    _require(key[1] in MEDIA_KEYS and key[2] in (0, 1) and not key.get(3) and not key.get(4),
+             f"Unexpected media key: {key}")
+    return key[1], bool(key[2])
 
 
 class Session:
@@ -171,18 +183,28 @@ class Session:
         _require(fields(self.expect(CONTROL, 4)).get(1) == 0, "Authentication did not complete")
         self._encrypted = True
         self.send(CONTROL, 5, b"\x2a\x09TestPhone")  # service discovery request, field 5
-        services = [fields(value).get(1) for number, value in _pairs(self.expect(CONTROL, 6)) if number == 1]
+        services = [fields(value) for number, value in _pairs(self.expect(CONTROL, 6)) if number == 1]
         # Without a Bluetooth address the unit announces channels 1..7.
-        _require(services == list(range(INPUT, MIC + 1)), f"Unexpected services: {services}")
+        _require([s[1] for s in services] == list(range(INPUT, MIC + 1)), "Unexpected services")
+        _require(fields(services[0][4]).get(1) == bytes(MEDIA_KEYS), "Unexpected media keys")
 
     def open_channel(self, channel):
         self.send(channel, 7, bytes((0x08, 0, 0x10, channel)), control=True)
         _require(fields(self.expect(channel, 8, control=True)).get(1) == 0, f"Channel {channel} did not open")
 
-    def open_input(self):
+    def open_input(self, keys=()):
         self.open_channel(INPUT)
-        self.send(INPUT, 0x8002)  # key binding, no keys
+        self.bind_keys(keys)
+
+    def bind_keys(self, keys):
+        _require(len(keys) <= 3 and all(k in MEDIA_KEYS for k in keys), "Unexpected key list")
+        self.send(INPUT, 0x8002, bytes((10, len(keys), *keys)) if keys else b"")
         _require(fields(self.expect(INPUT, 0x8003)).get(1) == 0, "Input binding failed")
+
+    def expect_key(self, code, *, allow_mic=False):
+        for down in (True, False):
+            event = decode_key(self.expect(INPUT, 0x8001, allow_mic=allow_mic))
+            _require(event == (code, down), f"Expected key {(code, down)}, received {event}")
 
     def start_media(self, channel):
         """Open, set up and start VIDEO, MEDIA, SPEECH or SYSTEM. The session id is the channel number."""
@@ -203,7 +225,11 @@ class Session:
         self.expect_ack(channel)
 
     def expect_ack(self, channel):
-        ack = fields(self.expect(channel, 0x8004))
+        self.check_ack(channel, self.expect(channel, 0x8004))
+
+    @staticmethod
+    def check_ack(channel, body):
+        ack = fields(body)
         _require(ack.get(1) == channel and ack.get(2) == 1, f"Bad acknowledgement: {ack}")
 
     def send_video(self, access_unit: bytes):

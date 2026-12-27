@@ -1,0 +1,57 @@
+--- a/core/aa.c
++++ b/core/aa.c
+@@ -2,4 +2,5 @@
+ #include "aa.h"
+ #include "pb.h"
++#include "media_keys.h"
+ #include "bearssl.h"
+
+@@ -33,4 +34,5 @@
+     int voice, mic_open, night, night_sensor;
+     int native;             /* the unit shows its own screen */
++    unsigned media_keys;
+     int bad_run;            /* damaged records in a row */
+     unsigned long video_frames;
+@@ -365,4 +367,5 @@
+     pb_varint(&w, 1, AA_CH_INPUT);
+     m = pb_begin(&w, 4);
++    pb_bytes(&w, 1, media_codes, sizeof media_codes);
+     n = pb_begin(&w, 2);
+     pb_varint(&w, 1, AA_WIDTH);
+@@ -600,5 +603,13 @@
+     switch (ch) {
+     case AA_CH_INPUT:
+-        if (id == IN_BIND_REQ) return send_varint(ch, 0, IN_BIND_RESP, 1, 0);
++        if (id == IN_BIND_REQ) {
++            int keys = media_bindings(p, n);
++            int sent = send_varint(ch, 0, IN_BIND_RESP, 1, keys < 0 ? (uint64_t)(int64_t)-20 : 0);
++            if (!sent && keys >= 0) {
++                st.media_keys = (unsigned)keys;
++                plat_media_keys(st.media_keys);
++            }
++            return sent;
++        }
+         break;
+     case AA_CH_SENSOR:
+@@ -954,4 +965,21 @@
+ }
+
++void aa_media_key(unsigned slot, int down)
++{
++    size_t event, key;
++    BODY(w);
++    if (!st.encrypted || !st.native || slot >= sizeof media_codes || !(st.media_keys & (1u << slot))) return;
++    pb_varint(&w, 1, plat_time_us());
++    event = pb_begin(&w, 4);
++    key = pb_begin(&w, 1);
++    pb_varint(&w, 1, media_codes[slot]);
++    pb_varint(&w, 2, down);
++    pb_varint(&w, 3, 0);
++    pb_varint(&w, 4, 0);
++    pb_end(&w, key);
++    pb_end(&w, event);
++    send_pb(AA_CH_INPUT, 0, IN_REPORT, &w);
++}
++
+ void aa_touch(int action, int x, int y)
+ {

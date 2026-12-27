@@ -2,6 +2,7 @@
 /* Test-only adapter between the upstream head unit, CE and the lab dashboard. */
 #include "accessory_wince.h"
 #include "lab.h"
+#include "media_keys.h"
 #include "projection_wince.h"
 #include "video.h"
 #include "win.h"
@@ -24,9 +25,12 @@ static HANDLE wake;
 static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
 static unsigned short frames[2][AA_WIDTH * AA_HEIGHT];
 static int front, displayed, pressed, night;
+static unsigned media_keys;
 static struct Controls {
     int night_changed, resume, tick, count;
     DWORD down_at;
+    unsigned key;
+    DWORD key_at;
     struct { int action, x, y; } touches[3]; /* DOWN, latest MOVE, UP */
 } pending;
 
@@ -72,13 +76,16 @@ static void show(enum View next)
 {
     EnterCriticalSection(&ui);
     view = next;
+    pending.key = 0;
     pending.resume = 0;
     if (view == PROJECTED)
         front ^= 1;
     else
         pending.count = pressed = 0;
-    if (view == OFF)
+    if (view == OFF) {
+        media_keys = 0;
         pending = (struct Controls){0};
+    }
     LeaveCriticalSection(&ui);
     if (!PostMessageW(window, LAB_FRAME, 0, 0))
         failed = 1;
@@ -139,6 +146,11 @@ static DWORD controls(void *unused)
 
         for (int i = 0; port && view == PROJECTED && i < due.count; ++i)
             aa_touch(due.touches[i].action, due.touches[i].x, due.touches[i].y);
+        if (port && due.key && (view == NATIVE || view == RETRY) && GetTickCount() - due.key_at < 1000) {
+            aa_media_key(due.key - 1, 1);
+            if (port)
+                aa_media_key(due.key - 1, 0);
+        }
         if (port && due.night_changed)
             aa_night(dark);
         if (due.resume && (view == NATIVE || view == RETRY)) {
@@ -195,7 +207,7 @@ int projection_draw(unsigned short *pixels)
         memcpy(pixels, frames[front], sizeof(frames[front]));
     else
         lab_set_phone(pending.resume || view == WAITING ? LAB_PHONE_WAITING : view == NATIVE ? LAB_PHONE_READY :
-                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE);
+                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE, media_keys);
     LeaveCriticalSection(&ui);
     return displayed;
 }
@@ -261,12 +273,35 @@ void projection_volume(void)
     LeaveCriticalSection(&ui);
 }
 
+void plat_media_keys(unsigned mask)
+{
+    EnterCriticalSection(&ui);
+    pending.key = 0;
+    media_keys = mask;
+    LeaveCriticalSection(&ui);
+    if ((view == NATIVE || view == RETRY) && !PostMessageW(window, LAB_FRAME, 0, 0))
+        failed = 1;
+}
+
+void projection_media(unsigned slot)
+{
+    EnterCriticalSection(&ui);
+    DWORD now = GetTickCount();
+    if ((view == NATIVE || view == RETRY) && slot < 3 && (media_keys & (1u << slot)) &&
+        (!pending.key || now - pending.key_at >= 1000)) {
+        pending.key = slot + 1;
+        pending.key_at = now;
+        SetEvent(wake);
+    }
+    LeaveCriticalSection(&ui);
+}
+
 void projection_resume(void)
 {
     EnterCriticalSection(&ui);
     if (view == NATIVE || view == RETRY) {
         pending.resume = 1;
-        lab_set_phone(LAB_PHONE_WAITING);
+        lab_set_phone(LAB_PHONE_WAITING, 0);
         SetEvent(wake);
     }
     LeaveCriticalSection(&ui);
