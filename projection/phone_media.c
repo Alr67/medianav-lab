@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "phone_media.h"
 
-const uint32_t phone_codes[PHONE_KEY_COUNT] = {88, 85, 87, 65538};
 
 static int supported(uint64_t code)
 {

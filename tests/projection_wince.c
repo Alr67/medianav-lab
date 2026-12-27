@@ -9,13 +9,20 @@
 #include "ehci.h"
 #include <aausb.h>
 #include <wait.h>
+#ifdef LAB_RT
+#include "rt_session.h"
+#include <rtaa_wince.h>
+#endif
 
 IMPORT BOOL PostMessageW(HWND, unsigned, unsigned, long);
 int audio_session_end(void);
 static HWND window;
 static HANDLE mutex, port;
 static VideoDecoder *decoder;
-static DWORD waiting_since, write_error;
+static DWORD waiting_since;
+#ifndef LAB_RT
+static DWORD write_error;
+#endif
 static int retried, failed;
 
 /* The window thread takes only ui. The other threads take the core lock
@@ -56,6 +63,7 @@ void plat_log(const char *format, ...)
     NKDbgPrintfW(L"LAB core %hs\n", line);
 }
 
+#ifndef LAB_RT
 int plat_usb_write(const uint8_t *data, size_t length)
 {
     DWORD written = 0;
@@ -74,6 +82,8 @@ int plat_usb_write(const uint8_t *data, size_t length)
     }
     return 0;
 }
+
+#endif
 
 /* Publish only complete frames. A focus change ends the current gesture. */
 static void show(enum View next)
@@ -116,7 +126,9 @@ void plat_show(int on)
 
 static void tick(void)
 {
+#ifndef LAB_RT
     aa_tick();
+#endif
     if (port && view == WAITING && GetTickCount() - waiting_since >= 2000) {
         /* The phone starts a new stream on focus gain. Try once automatically. */
         aa_video_focus(0);
@@ -355,16 +367,38 @@ static BOOL release_port(void)
 
 static BOOL session(HANDLE device, wait_state *state, enum LabPhone *after)
 {
-    static BYTE input[EHCI_BULK_MAX];
-    DWORD error = 0;
     core_lock();
-    write_error = 0;
     port = device;
     EnterCriticalSection(&ui);
     int dark = night;
     pending = (struct Controls){0};
     LeaveCriticalSection(&ui);
     NKDbgPrintfW(L"LAB projection session start\n");
+#ifdef LAB_RT
+    int rc = rt_begin(device, dark);
+    while (!rc && !failed && WaitForSingleObject(closing, 0) != 0) {
+        rc = rt_poll();
+        core_unlock();
+        core_lock();
+    }
+    port = NULL;
+    rt_end();
+    BOOL ok = release_port();
+    int detached = ok && accessory_attached(device) == 0;
+    if (rc == 1) {
+        *after = LAB_PHONE_ENDED;
+        NKDbgPrintfW(L"LAB RT closed\n");
+    } else {
+        NKDbgPrintfW(L"LAB RT result %d\n", rc);
+    }
+    if (detached) {
+        *state = (wait_state){0};
+        NKDbgPrintfW(L"LAB RT detached\n");
+    }
+#else
+    static BYTE input[EHCI_BULK_MAX];
+    DWORD error = 0;
+    write_error = 0;
     aa_start();
     aa_night(dark);
     core_unlock();
@@ -398,14 +432,17 @@ static BOOL session(HANDLE device, wait_state *state, enum LabPhone *after)
     BOOL ok = release_port();
     core_lock();
     port = NULL;
+    int detached = error == ERROR_DEVICE_NOT_CONNECTED;
+    ok = ok && !aa_damaged && !aa_mended;
+#endif
     plat_mic(0);
     if (!audio_session_end())
         failed = 1;
     EnterCriticalSection(&ui);
-    link = error == ERROR_DEVICE_NOT_CONNECTED ? LAB_PHONE_UNPLUGGED : *after;
+    link = detached ? LAB_PHONE_UNPLUGGED : *after;
     LeaveCriticalSection(&ui);
     plat_show(0);
-    ok = ok && !failed && !aa_damaged && !aa_mended;
+    ok = ok && !failed;
     core_unlock();
     return ok;
 }
@@ -553,8 +590,17 @@ void projection_stop(void)
         return;
     SetEvent(closing);
     SetEvent(wake);
+#ifdef LAB_RT
+    /* Only CANCEL may race with an RT transfer. The worker checks STOP after joining I/O. */
+    EnterCriticalSection(&ui);
+    DWORD got;
+    if (active && !DeviceIoControl(active, RTAA_CE_CANCEL, NULL, 0, NULL, 0, &got, NULL))
+        NKDbgPrintfW(L"LAB projection FAIL cancel\n");
+    LeaveCriticalSection(&ui);
+#else
     if (!release_port())
         NKDbgPrintfW(L"LAB projection FAIL release\n");
+#endif
     if (worker) {
         WaitForSingleObject(worker, INFINITE);
         CloseHandle(worker);

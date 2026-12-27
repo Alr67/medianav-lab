@@ -4,6 +4,9 @@
 #include <string.h>
 #include <aausb.h>
 #include "ehci.h"
+#ifdef LAB_RT
+#include "rt_driver.h"
+#endif
 
 static BOOL request(HANDLE dev, DWORD code, DWORD *input, DWORD *output)
 {
@@ -21,6 +24,10 @@ static BOOL request(HANDLE dev, DWORD code, DWORD *input, DWORD *output)
 int accessory_attached(HANDLE dev)
 {
     /* Only the first port is wired on the synthetic board. */
+#ifdef LAB_RT
+    DWORD present;
+    return request(dev, LAB_ATTACHED, NULL, &present) ? (int)present : -1;
+#else
     DWORD address = AAU_CTL + 0x1C, value;
     if (!request(dev, IOCTL_AAU_PEEK, &address, &value) ||
         (value & AAU_HOST_CLOCKS) != AAU_HOST_CLOCKS)
@@ -29,6 +36,7 @@ int accessory_attached(HANDLE dev)
     if (!request(dev, IOCTL_AAU_PEEK, &address, &value))
         return -1;
     return value & 1;
+#endif
 }
 
 BOOL start_accessory(HANDLE dev)

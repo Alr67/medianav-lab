@@ -5,7 +5,7 @@
 
 /* Bit positions follow the dashboard actions from previous through navigation. */
 enum { PHONE_KEY_COUNT = 4 };
-extern const uint32_t phone_codes[PHONE_KEY_COUNT];
+static const uint32_t phone_codes[PHONE_KEY_COUNT] = {88, 85, 87, 65538};
 int phone_bindings(const uint8_t *message, size_t size);
 int microphone_requested(const uint8_t *message, size_t size);
 /* MediaPlaybackStatus.State or zero if the phone supplied no usable state. */

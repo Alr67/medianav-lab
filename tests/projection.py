@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 from aa_phone import (CONTROL, INPUT, MEDIA_KEYS, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK,
-                      SENSOR, SPEECH, VIDEO, Session, fields, make_identity)
-from aausb import finish_projection, prepare_guest
+                      SENSOR, SPEECH, VIDEO, Session, fields)
+from aausb import finish_projection, prepare_phone
 from aoa_peer import Phone, expect_hangup, phone_guest, usb_device
 from boot import button, expect_screen, release, rpc, rtc, tap, wait_ticks, wait_uart
 import guest_io
@@ -439,45 +439,87 @@ def test_stalled_media(vm, directory, log, session, screens):
 
 def check_idle(vm, log, attempts):
     # Stay attached for over 10 s, beyond both the settle delay and the old detach deadline.
-    for _ in range(5):
-        wait_ticks(vm, 2304)
+    # Short waits keep the host watchdog useful even below half real time.
+    for _ in range(15):
+        wait_ticks(vm, 768)
     if log.read_bytes().count(b"LAB projection connecting\n") != attempts:
         raise RuntimeError("The dashboard retried a device that was still plugged in")
 
 
-def relaunch(qemu, image, directory):
+def check_rt_streams(vm, directory, log, session, frame, digest):
+    # A peer may stop and restart its encoder after the unit requests a keyframe.
+    session.send_video(b"\x00\x00\x01")
+    session.expect_focus(False, unsolicited=True)
+    session.expect_focus(True, unsolicited=True)
+    session.send(VIDEO, 0x8002)
+    session.send(VIDEO, 0x8001, bytes((8, VIDEO, 16, 0)))
+    session.send_video(frame)
+    expect_screen(vm, directory, "RT video after encoder restart", digest)
+    for request, grant in ((1, 1), (2, 2), (3, 2), (4, 3)):
+        session.send(CONTROL, 18, bytes((8, request)))
+        if fields(session.expect(CONTROL, 19)).get(1) != grant:
+            raise RuntimeError(f"Incorrect audio focus for request {request}")
+
+    session.open_channel(MIC)
+    started = rtc(vm)
+    session.send(CONTROL, 17, b"\x08\x01")
+    wait_uart(log, b"LAB core microphone: first sound", vm=vm)
+    wait_ticks(vm, 384)
+    session.ping()  # No microphone data may precede the explicit open.
+    session.microphone(True)
+    ack = rtc(vm)
+    stream = fields(session.expect(MIC, 0x8001))[1]
+    first = session.expect(MIC, 0)
+    session.send(MIC, 0x8004, bytes((8, stream, 16, 1)))
+    second = session.expect(MIC, 0)
+    captured = first_mic_frame(struct.unpack("<1021h", first[8:] + second[8:]))
+    if captured / 48000 < (((ack - started) & 0xFFFFFFFF) + 1) / 1024:
+        raise RuntimeError("RT sent microphone samples from voice warmup")
+    session.microphone(False)
+    wait_ticks(vm, 384)
+    session.ping()
+    if b"LAB projection microphone closed" in log.read_bytes():
+        raise RuntimeError("RT lost microphone warmup before voice end")
+    session.send(CONTROL, 17, b"\x08\x02")
+    wait_uart(log, b"LAB projection microphone closed", vm=vm)
+    print("Matched RT audio focus and local voice warmup", flush=True)
+
+
+def relaunch(qemu, image, directory, *, rt=False):
     """Keep the same accessory on the bus when the phone service goes offline."""
-    context = make_identity(directory)
-    kernel, disk, stick = prepare_guest(directory, image, "projection.exe",
-                                       directory / "unit.pem", directory / "unit.key")
+    context, kernel, disk, stick = prepare_phone(directory, image, rt)
     before = guest_io.sha256(stick)
     screens = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--projection"]))
     frame, digest = pictures(directory)[0]
     log = directory / "uart.log"
-    command = board_command(qemu, kernel, disk, False)
+    command = board_command(qemu, kernel, disk, False, mic_tone=rt)
     with phone_guest(command, directory, log) as (vm, path):
         wait_uart(log, b"LAB AAU attach peer\n", timeout=45, vm=vm)
         rpc(vm, "device_add", **usb_device())
         start = b"LAB projection session start\n"
-        wait_uart(log, start, vm=vm)
+        wait_uart(log, start, timeout=45, vm=vm)
         with Phone(path=path) as phone:
             phone.recv_frame()  # The service drops the connection before replying.
-        wait_uart(log, b"LAB projection disconnect 1117\n", vm=vm)
+        wait_uart(log, b"LAB RT result -5\n" if rt else b"LAB projection disconnect 1117\n", vm=vm)
         expect_screen(vm, directory, "interrupted connection", screens["lost"])
         check_idle(vm, log, 1)
         tap(vm, 536, 46)
         tap(vm, 536, 46)
         expect_screen(vm, directory, "new USB check after two taps", screens["scanning"])
-        wait_uart(log, start, count=2, vm=vm)
+        wait_uart(log, start, count=2, timeout=45, vm=vm)
         expect_screen(vm, directory, "connecting after manual relaunch", screens["home"])
         with Phone(path=path) as phone:
-            session = Session(phone, context)
+            session = Session(phone, context, rt=rt)
             session.connect()
             session.open_input()
             session.start_video()
             session.send_video(frame)
             expect_screen(vm, directory, "projection without unplugging", digest)
             test_touch(vm, session, 400, 200)
+            if rt:
+                check_rt_streams(vm, directory, log, session, frame, digest)
+                session.send(VIDEO, 9, control=True)
+                expect_screen(vm, directory, "dashboard after video channel close", screens["ready"])
             session.goodbye()
         expect_screen(vm, directory, "session ended", screens["finished"])
         tap(vm, 536, 46)
@@ -494,8 +536,16 @@ def relaunch(qemu, image, directory):
         expect_screen(vm, directory, "phone can retry after replacing the stick", screens["lost"])
         tap(vm, 536, 46)
         expect_screen(vm, directory, "detecting the replacement phone", screens["scanning"])
-        tap(vm, 714, 46)
-        wait_uart(log, b"LAB projection released\n", vm=vm)
+        if rt:
+            # Exercise cancel and handback with a live session waiting for the phone.
+            wait_uart(log, start, count=3, timeout=45, vm=vm)
+            with Phone(path=path) as phone:
+                phone.recv_frame()
+                tap(vm, 714, 46)
+                wait_uart(log, b"LAB projection released\n", vm=vm, timeout=4)
+        else:
+            tap(vm, 714, 46)
+            wait_uart(log, b"LAB projection released\n", vm=vm)
         wait_uart(log, b"LAB projection quit\n", vm=vm)
     if guest_io.sha256(stick) != before:
         raise RuntimeError("The read-only USB image changed during relaunch")
@@ -504,9 +554,7 @@ def relaunch(qemu, image, directory):
 
 def run(qemu, image, directory, loss):
     stalled = loss != "unplug"
-    context = make_identity(directory)
-    kernel, disk, stick = prepare_guest(directory, image, "projection.exe",
-                                       directory / "unit.pem", directory / "unit.key")
+    context, kernel, disk, stick = prepare_phone(directory, image, False)
     before = guest_io.sha256(stick)
     wav = directory / "sound.wav"
     command = board_command(qemu, kernel, disk, False, audio="wav,path=" + str(wav).replace(",", ",,"),
@@ -656,6 +704,8 @@ def main(qemu, image, loss):
 if __name__ == "__main__":
     install_exit_handlers()
     with tempfile.TemporaryDirectory(prefix="relaunch-", dir=ROOT / "build") as tmp:
-        relaunch(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp))
+        relaunch(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp), rt="--rt" in sys.argv)
+    if "--rt" in sys.argv:
+        sys.exit(0)
     for event in ("unplug", "read timeout", "write timeout"):
         main(Path(sys.argv[1]), Path(sys.argv[2]), event)

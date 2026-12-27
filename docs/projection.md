@@ -6,6 +6,8 @@ Use a simulated phone to test the [Media Nav Android Auto core](https://github.c
 
 *The top bar shows the connection state on every dashboard tab. Use **Reprendre** to return to a live session or **Relancer** to start a new one. [See the other states](#read-the-connection-status).*
 
+To try the alternative receiver and Au1300 driver with this dashboard, follow the [RT integration guide](rt-androidauto.md). It includes a comparison of the two phone fixtures and the outstanding protocol issues.
+
 ## Build the demo
 
 Use an x86-64 Linux host with the [lab QEMU build and trusted private kernel](emulation.md), the [CE compiler and SDK](development.md#build-the-windows-ce-app) and the [pinned Android Auto checkout](development.md#check-android-auto-components). Rebuild QEMU after changing the accessory model. The interactive demo needs SDL2 enabled at QEMU build time.

@@ -15,6 +15,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.Channels
 import java.nio.channels.SocketChannel
+import java.security.KeyFactory
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import net.prototux.aare.aap.*
@@ -82,7 +86,8 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
                     check(it.id == 9)
                     playback = it
                 }
-                service.hasMediaSourceService() -> MicrophoneChannel(service, this).also { mic = it }
+                service.hasMediaSourceService() -> MicrophoneChannel(service, this,
+                    sendSetup = System.getProperty("lab.identity") == null).also { mic = it }
                 service.mediaSinkService.videoConfigsCount > 0 -> VideoChannel(service, this).also { video = it }
                 service.hasMediaSinkService() -> AudioChannel(service).also {
                     if (it.streamType == AUDIO_STREAM_GUIDANCE) speech = it
@@ -216,14 +221,30 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
     }
 }
 
+private fun identity(): PhoneIdentity {
+    val saved = System.getProperty("lab.identity") ?: return SelfSignedCertificate.generate("lab-phone")
+        .let { PhoneIdentity(it.certificate, it.keyPair.private) }
+    val certificate = File("$saved.der").inputStream().use {
+        CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
+    }
+    val key = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(File("$saved.key").readBytes()))
+    return PhoneIdentity(certificate, key)
+}
+
 fun main(args: Array<String>) {
+    if (args[0] == "--identity") {
+        val pair = SelfSignedCertificate.generate("lab-phone")
+        File("${args[1]}.der").writeBytes(pair.certificate.encoded)
+        File("${args[1]}.key").writeBytes(pair.keyPair.private.encoded)
+        return
+    }
     val pin = args[1]
     require(pin.matches(Regex("[0-9a-f]{64}")))
     val reject = args.getOrNull(3) == "--reject"
+    val rejected = args.getOrNull(3) == "--rejected"
     val pins = MemoryPinStore().apply { add("guest", if (reject) "0".repeat(64) else pin) }
     val phone = Phone(AnnexB.accessUnits(File(args[0]).readBytes()), args[2].toInt())
-    val pair = SelfSignedCertificate.generate("lab-phone")
-    val session = AapSession(Accessory(), PhoneIdentity(pair.certificate, pair.keyPair.private),
+    val session = AapSession(Accessory(), identity(),
         PhoneDescription("AARE", "Lab"), phone,
         options = SessionOptions(sendPings = false, pins = pins, peerKey = "guest"))
     session.start()
@@ -233,6 +254,9 @@ fun main(args: Array<String>) {
         val refused = session.pinRefusal
         check(refused?.changed == true && refused.fingerprint == pin)
         check(session.closedDuring == AapSession.State.HANDSHAKE)
+    } else if (rejected) {
+        // The unit refused this phone. Its log gives the reason.
+        check(session.pinRefusal == null && session.closedDuring == AapSession.State.HANDSHAKE)
     } else {
         check(phone.passed)
     }

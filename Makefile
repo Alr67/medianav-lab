@@ -147,21 +147,23 @@ build/phone-core/aa.c build/phone-core/aa.h &: $(AA)/core/aa.c $(AA)/core/aa.h t
 	cp $(filter %.c %.h,$^) $(@D)
 	patch --batch --forward --fuzz=0 --reject-file=- -d $(@D) -p2 < $(filter %.patch,$^)
 
-build/projection.exe: $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
+build/projection.exe build/rt/projection.exe: $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
                       $(AA)/platform/wince/wait.c $(AA)/platform/wince/wait.h \
                       projection/video.c projection/video.h projection/rgb565.c projection/rgb565.h \
-                      projection/phone_media.c projection/phone_media.h \
+                      projection/phone_media.h \
                       tests/include/memory.h tests/include/stdio.h \
                       $(H264BSD)/src/h264bsd_decoder.h $(H264_OBJECTS) \
-                      build/phone-core/aa.c build/phone-core/aa.h $(AA)/core/pb.c $(AA)/core/pb.h $(AA)/platform/windows/win.h \
+                      $(AA)/core/pb.h $(AA)/platform/windows/win.h \
                       build/projection-audio.c $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h \
                       build/bearssl/libbearssl.a build/libwave.a
-build/projection.exe: CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -Ibuild/phone-core -I$(AA)/core -I$(AA)/platform/windows \
+build/projection.exe: projection/phone_media.c build/phone-core/aa.c build/phone-core/aa.h $(AA)/core/pb.c
+build/projection.exe: CFLAGS_LAB += -Ibuild/phone-core
+build/projection.exe build/rt/projection.exe: CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -I$(AA)/core -I$(AA)/platform/windows \
                                    -I$(BEARSSL)/inc -I$(H264BSD)/src -fno-strict-aliasing -ffunction-sections -fdata-sections
-build/projection.exe: CE_LDFLAGS += -Wl,--gc-sections
+build/projection.exe build/rt/projection.exe: CE_LDFLAGS += -Wl,--gc-sections
 
 build/medianav.exe build/medianav-gps.exe build/medianav-radio.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
-build/duplex-check.exe build/aausb-check.exe build/gps-check.exe build/projection.exe build/radio-check.exe: build/libcoredll.a Makefile
+build/duplex-check.exe build/aausb-check.exe build/gps-check.exe build/projection.exe build/rt/projection.exe build/radio-check.exe: build/libcoredll.a Makefile
 	$(CE_CC) $(filter %.c %.o %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp $(CE_LDFLAGS) -o $@
 
 test-wince: wince web
@@ -297,3 +299,35 @@ test-aa: | build
 	$(CC) -O2 -I$(AA)/platform/windows $(AA)/tests/test_down3.c \
 	    $(AA)/platform/windows/down3.c -lm -o build/aa-down3
 	./build/aa-down3
+
+include projection/rt.mk
+
+.PHONY: wince-rt demo-rt test-rt test-rt-aare probe-rt
+wince-rt: build/rt/projection.exe build/rt/rtaausb.dll
+build/rt/projection.exe: projection/rt_session.c projection/rt_session.h projection/rt_driver.h \
+                        tests/accessory_wince.c tests/accessory_wince.h $(AA)/core/aa.h \
+                        $(RT)/drivers/au1300/aausb.h $(RT)/drivers/au1300/ehci.h \
+                        tests/include/wincrypt.h tests/include/winioctl.h platform/wince/include/windows.h \
+                        $(RT_LIBS)
+build/rt/projection.exe: private CFLAGS_LAB += -DLAB_RT -Itests/include -I$(RT)/drivers/au1300 \
+                        -isystem $(AA)/platform/wince $(RT_INCLUDES)
+
+demo-rt test-rt: wince-rt build/phone.h264
+demo-rt:
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/phone_demo.py "$(QEMU)" "$(IMAGE)" --rt --display
+
+test-rt: web
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/phone_demo.py "$(QEMU)" "$(IMAGE)" --rt --check
+	PYTHONPATH=rom $(PYTHON) -B tests/projection.py "$(QEMU)" "$(IMAGE)" --rt
+	PYTHONPATH=rom $(PYTHON) -B tests/projection_audio.py "$(QEMU)" "$(IMAGE)" --rt
+
+probe-rt: wince-rt
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/rt_limits.py "$(QEMU)" "$(IMAGE)"
+
+test-rt-aare: wince-rt build/phone.h264 web
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	bash tests/aare/build.sh "$(AARE)"
+	PYTHONPATH=rom $(PYTHON) -B tests/aare_projection.py "$(QEMU)" "$(IMAGE)" "$$(cat build/aare/classpath.txt)" --rt

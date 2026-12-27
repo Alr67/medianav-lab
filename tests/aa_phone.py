@@ -15,6 +15,7 @@ The phone is the TLS server. It answers guest pings and drains in-flight microph
 packets during close. Other out-of-order messages raise an error.
 """
 
+from hashlib import sha256
 from pathlib import Path
 import ssl
 import struct
@@ -41,7 +42,7 @@ def certificate(folder, name):
     return cert, key
 
 
-def make_identity(directory: Path) -> ssl.SSLContext:
+def make_identity(directory: Path, *, pin=None) -> ssl.SSLContext:
     """Writes unit.pem and unit.key for the guest. The phone's own key does not outlive this call."""
     unit, _ = certificate(directory, "unit")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -49,7 +50,10 @@ def make_identity(directory: Path) -> ssl.SSLContext:
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_verify_locations(unit)
     with tempfile.TemporaryDirectory(dir=directory) as private:
-        context.load_cert_chain(*certificate(private, "phone"))
+        cert, key = certificate(private, "phone")
+        context.load_cert_chain(cert, key)
+        if pin is not None:
+            pin.write_bytes(sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).digest())
     return context
 
 
@@ -109,12 +113,21 @@ def decode_key(body):
 class Session:
     timeout = 30  # seconds for each wait on the guest; the emulated CPU is slow
 
-    def __init__(self, peer, context: ssl.SSLContext):
+    def __init__(self, peer, context: ssl.SSLContext, *, rt=False):
+        self.rt = rt
         self.peer = peer
         self._incoming, self._outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         self._tls = context.wrap_bio(self._incoming, self._outgoing, server_side=True)
         self._received = bytearray()  # guest frames are a byte stream: AA frames may be split or joined
         self._encrypted = False
+
+    @property
+    def closed(self):
+        return b"LAB RT closed\n" if self.rt else b"LAB projection session -2\n"
+
+    @property
+    def detached(self):
+        return b"LAB RT detached\n" if self.rt else b"LAB projection disconnect 1167\n"
 
     def send(self, channel, msg_id, body=b"", control=False):
         message = msg_id.to_bytes(2, "big") + body
@@ -187,10 +200,12 @@ class Session:
         self._encrypted = True
         self.send(CONTROL, 5, b"\x2a\x09TestPhone")  # service discovery request, field 5
         services = [fields(value) for number, value in _pairs(self.expect(CONTROL, 6)) if number == 1]
+        services.sort(key=lambda service: service[1])
         _require([s[1] for s in services] == [*range(INPUT, MIC + 1), PLAYBACK], "Unexpected services")
         _require(services[-1].get(9) == b"", "Missing media playback service")
         codes = tuple(value for number, value in _pairs(services[0][4]) if number == 1)
-        _require(codes == PHONE_KEYS, f"Unexpected phone keys: {codes}")
+        # Nanopb emits the same four varints as one packed field.
+        _require(codes in (PHONE_KEYS, (b"\x58\x55\x57\x82\x80\x04",)), f"Unexpected phone keys: {codes}")
 
     def open_channel(self, channel, *, allow_mic=False):
         self.send(channel, 7, bytes((0x08, 0, 0x10, channel)), control=True)
@@ -226,9 +241,9 @@ class Session:
         self.open_channel(channel)
         self.send(channel, 0x8000, bytes((0x08, 3 if channel == VIDEO else 1)))  # setup: H.264 or PCM
         config = fields(self.expect(channel, 0x8003))
-        _require(config.get(1) == 2 and config.get(2, 0) >= 1 and config.get(3) == 0, f"Bad media config: {config}")
+        _require(config.get(1) == 2 and config.get(2, 0) >= 1 and config.get(3) in (0, b"\0"), f"Bad media config: {config}")
         if channel == VIDEO:
-            self.expect_focus(True)
+            self.expect_focus(True, unsolicited=self.rt)
         self.send(channel, 0x8001, bytes((0x08, channel, 0x10, 0)))  # start: session, configuration 0
 
     def start_video(self):

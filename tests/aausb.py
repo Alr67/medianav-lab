@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import emmc
+from aa_phone import make_identity
 from aoa_peer import Phone, check_bad_frames, expect_hangup
 from boot import insert_stick, make_stick, qmp_guest, rpc, wait_uart
 from ehci import check_fixture
@@ -48,9 +49,9 @@ def main(qemu, image):
           "and native USB handback")
 
 
-def prepare_guest(directory, image, program, *files):
+def prepare_guest(directory, image, program, *files, driver="aau.dll"):
     build = ROOT / "build"
-    driver = build / "aau.dll"
+    driver = build / driver
     check_exports(driver)
     kernel = directory / "nk.raw"
     kernel.write_bytes(load_kernel(image))
@@ -63,6 +64,18 @@ def prepare_guest(directory, image, program, *files):
     stick = make_stick(directory)
     emmc.tool(stick, "mcopy", "-i", stick.name, "-", "::/HANDOFF.TXT", data=b"LAB-USB\n")
     return kernel, disk, stick
+
+
+def prepare_phone(directory, image, rt):
+    """Build a throwaway CE image paired with the Python test phone."""
+    pin = directory / "phone.pin" if rt else None
+    context = make_identity(directory, pin=pin)
+    files = [directory / "unit.pem", directory / "unit.key"]
+    if pin:
+        files.append(pin)
+    kernel, disk, stick = prepare_guest(directory, image, "rt/projection.exe" if rt else "projection.exe",
+                                       *files, driver="rt/rtaausb.dll" if rt else "aau.dll")
+    return context, kernel, disk, stick
 
 
 def finish_projection(vm, log, stick, sessions):
