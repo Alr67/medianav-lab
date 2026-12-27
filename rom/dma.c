@@ -58,6 +58,7 @@ struct MediaNavDma {
     uint8_t pcm[4096];
 
     QEMUTimer *capture;
+    int64_t rx_end;
     bool mic_tone;
     unsigned rx_rate, rx_channel, phase, frames;
     uint32_t rx_dest, rx_length, rx_next;
@@ -142,16 +143,25 @@ static void record(void *opaque)
     complete(s, s->rx_channel, s->rx_next);
 }
 
+/* Carry the sample clock across an IRQ acknowledgement shorter than one block. */
+static int64_t sample_start(int64_t end, int64_t duration)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    return end && now - end < duration ? end : now;
+}
+
 void medianav_dma_rx(MediaNavDma *s, unsigned rate)
 {
     s->rx_rate = rate;
     if (!rate) {
         timer_del(s->capture);
+        s->rx_end = 0;
         s->phase = s->frames = 0;
     } else if (s->rx_length && !timer_pending(s->capture)) {
         /* CE receives stereo frames even when waveIn requests mono. */
         int64_t delay = (int64_t)s->rx_length * NANOSECONDS_PER_SECOND / (rate * 4);
-        timer_mod_ns(s->capture, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay);
+        s->rx_end = sample_start(s->rx_end, delay) + delay;
+        timer_mod_ns(s->capture, s->rx_end);
     }
 }
 
@@ -172,9 +182,7 @@ static void psc0_queue(Psc0Stream *p, unsigned channel, uint32_t length, uint32_
     p->next = next;
     p->left = length * PSC0_NS_PER_BYTE;
     if (p->run) {
-        /* Only a chained descriptor can share its predecessor's sample clock. */
-        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-        psc0_arm(p, p->end && now - p->end < p->left ? p->end : now);
+        psc0_arm(p, sample_start(p->end, p->left));
     }
 }
 
@@ -355,6 +363,9 @@ static bool dma_request(MediaNavDma *s, unsigned channel, bool chained)
     uint32_t cmd = ldl_le_p(d);
     uint32_t source = ldl_le_p(d + 8);
     unsigned src = (cmd >> 25) & 31;
+    if (channel == s->rx_channel && cmd != FROM_PSC2) {
+        s->rx_end = 0;
+    }
     if (!(cmd >> 31) || (src < 8 && (src & 1) &&
         source == UART + ((src >> 1) << 12))) {
         return true; /* Vacant descriptor or UART waiting for input. */
@@ -369,6 +380,9 @@ static bool dma_request(MediaNavDma *s, unsigned channel, bool chained)
         if (s->rx_length || (length & 3) || length > sizeof(s->pcm) ||
             dest > s->ram_size - length) {
             return false;
+        }
+        if (!chained || s->rx_channel != channel) {
+            s->rx_end = 0;
         }
         s->rx_channel = channel;
         s->rx_dest = dest;
@@ -475,8 +489,9 @@ bool medianav_dma_write(MediaNavDma *s, uint64_t addr, uint32_t value)
                 if (n == s->channel) {
                     s->play_end = 0;
                 }
-                if (n == s->rx_channel && s->rx_length) {
+                if (n == s->rx_channel) {
                     timer_del(s->capture);
+                    s->rx_end = 0;
                     s->rx_length = 0;
                 }
                 if (n == s->psc0_tx.channel) {

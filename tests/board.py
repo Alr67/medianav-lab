@@ -340,11 +340,50 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False, gps=None):
             wait_bit(0x10)
         store(0x10, 0)
         store(0, 8)
+        load(t0, 0xA0203000)
+        check(0, 0x10102010 if mic_tone else 0)
+        # A late IRQ acknowledgement must not stretch a running 48 kHz sample clock.
+        for mode in ("chain", "fresh", "pause", "repoint", "disable", "late"):
+            report(f"PSC2 capture {mode}\n".encode())
+            frames(1)
+            load(t0, 0xA0200080)
+            store(0, 0xA7F51904)
+            load(t0, 0xB4002300)
+            store(4, 0x200080)
+            store(0, 9)
+            store(0x0C, 1)
+            frames(3 if mode == "late" else 2)  # 50 or 33 ms after starting a 21.33 ms transfer.
+            load(t0, 0xB4002300)
+            check(0x10, 1)
+            if mode == "fresh":
+                store(0x10, 0)  # Vacant next descriptor.
+            elif mode == "pause":
+                load(t0, 0xB0A02000)
+                store(0x10, 0x20)
+                store(0x10, 0x10)
+            elif mode == "repoint":
+                store(4, 0x200080)
+            elif mode == "disable":
+                store(0, 8)
+                store(0, 9)
+            load(t0, 0xA0200080)
+            store(0, 0xA7F51904)
+            load(t0, 0xB4002300)
+            if mode == "fresh":
+                store(0x0C, 1)
+            else:
+                store(0x10, 0)
+            check(0x10, 0)
+            frames(1)  # Only the chain should finish within another 16.67 ms.
+            load(t0, 0xB4002300)
+            check(0x10, mode == "chain")
+            if mode != "chain":
+                wait_bit(0x10)
+            store(0x10, 0)
+            store(0, 8)
         load(t0, 0xB0A02000)
         store(0x10, 0x20)
         check(0x14, 0x1303)
-        load(t0, 0xA0203000)
-        check(0, 0x10102010 if mic_tone else 0)
         frames(4)
 
         # A cancelled 8 kHz buffer must not play at the next stream's 48 kHz rate.
