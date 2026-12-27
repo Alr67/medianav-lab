@@ -1,30 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "video.h"
+#include "rgb565.h"
 #include "h264bsd_decoder.h"
-
-enum { WIDTH = 800, HEIGHT = 480 };
-
-static int clip(int v)
-{
-    return v < 0 ? 0 : v > 255 ? 255 : v;
-}
-
-static void rgb565(const u8 *yuv, u16 *dst)
-{
-    const u8 *u = yuv + WIDTH * HEIGHT;
-    const u8 *v = u + WIDTH * HEIGHT / 4;
-    for (unsigned y = 0; y < HEIGHT; ++y) {
-        for (unsigned x = 0; x < WIDTH; ++x) {
-            unsigned i = (y / 2) * (WIDTH / 2) + x / 2;
-            int c = 298 * (*yuv++ - 16) + 128;
-            int d = u[i] - 128, e = v[i] - 128;
-            int r = clip((c + 409 * e) >> 8);
-            int g = clip((c - 100 * d - 208 * e) >> 8);
-            int b = clip((c + 516 * d) >> 8);
-            *dst++ = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
-        }
-    }
-}
 
 struct VideoDecoder {
     storage_t storage;
@@ -98,8 +75,8 @@ enum VideoResult video_decode(VideoDecoder *decoder, u8 *data, u32 size, u16 *pi
             /* The decoder resubmits the first slice after activating the SPS. */
             u32 matrix = h264bsdMatrixCoefficients(storage);
             if (headers || used || h264bsdProfile(storage) != 66 ||
-                h264bsdPicWidth(storage) != WIDTH / 16 ||
-                h264bsdPicHeight(storage) != HEIGHT / 16 ||
+                h264bsdPicWidth(storage) != VIDEO_WIDTH / 16 ||
+                h264bsdPicHeight(storage) != VIDEO_HEIGHT / 16 ||
                 storage->activeSps->frameCroppingFlag || h264bsdVideoRange(storage) ||
                 (matrix != 2 && matrix != 5 && matrix != 6))
                 return VIDEO_ERROR;

@@ -44,6 +44,8 @@ The guest borrows the emulated EHCI controller. **Use these binaries only inside
 
 ## Run the checks without a display
 
+Run [`make test`](development.md#start-with-the-shared-interface) without a ROM to check all input colours. The guest tests below also exercise the decoder, CE display driver and touch input.
+
 ```sh
 make test-aoa-peer
 make test-aausb IMAGE=private/NK.bin

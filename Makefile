@@ -20,8 +20,9 @@ EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl \
         wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo
-test: build/ui-test
+test: build/ui-test build/rgb565-test
 	./build/ui-test
+	./build/rgb565-test
 	$(PYTHON) -B -m unittest discover -s rom -v
 
 build build/web:
@@ -29,6 +30,9 @@ build build/web:
 
 build/ui-test: $(APP) $(HEADERS) tests/ui.c | build
 	$(CC) $(CFLAGS_LAB) $(APP) tests/ui.c -o $@
+
+build/rgb565-test: projection/rgb565.c projection/rgb565.h tests/rgb565.c | build
+	$(CC) $(CFLAGS_LAB) -Iprojection $(filter %.c,$^) -o $@
 
 web: build/web/index.html
 
@@ -115,7 +119,8 @@ build/projection-audio.c: $(AA)/platform/windows/audio.c third_party/medianav-an
 	patch --batch --forward --fuzz=0 --reject-file=- --output=$@ $< < $(word 2,$^)
 
 build/projection.exe: $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
-                      projection/video.c projection/video.h tests/include/memory.h tests/include/stdio.h \
+                      projection/video.c projection/video.h projection/rgb565.c projection/rgb565.h \
+                      tests/include/memory.h tests/include/stdio.h \
                       $(H264BSD)/src/h264bsd_decoder.h $(H264_OBJECTS) \
                       $(AA)/core/aa.c $(AA)/core/aa.h $(AA)/core/pb.c $(AA)/core/pb.h $(AA)/platform/windows/win.h \
                       build/projection-audio.c $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h \

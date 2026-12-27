@@ -4,13 +4,13 @@ Run commands from the repository root on x86-64 Linux. Each section stands on it
 
 ## Start with the shared interface
 
-With a C11 compiler, Make and Python 3.10 or later, run the native control tests and the image reader and runner tests.
+With a C11 compiler, Make and Python 3.10 or later, run the native dashboard, video colour, image reader and runner tests.
 
 ```sh
 make test
 ```
 
-Look for `OK` in the Python report and a successful Make exit. The temporary eMMC test skips itself if sfdisk or mtools are missing. No car firmware is needed.
+Look for `PASS: all 16,777,216 YUV colours and flat I420 blocks`, then `OK` in the Python report and a successful Make exit. The [colour test](../tests/rgb565.c) compares the [projection converter](../projection/rgb565.c) with a direct BT.601 calculation, including inputs beyond the nominal video range. It needs no H.264 decoder. The temporary eMMC test skips itself if sfdisk or mtools are missing. No car firmware is needed.
 
 [app/lab.c](../app/lab.c) owns the dashboard state, hit testing and rendering. The [web](../platform/web) and [CE](../platform/wince/main.c) adapters present the same RGB565 pixels. The browser also exposes the actions to keyboards and assistive software. Stations and volume are simulated. The CE adapter can launch an optional video player.
 
