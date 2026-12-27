@@ -29,6 +29,7 @@ int lab_showing_gps(void);
 enum LabAction lab_tap(int x, int y);
 void lab_draw(unsigned short *pixels);
 int lab_volume(void);
+int lab_night(void);
 int lab_control(int index, LabControl *control);
 
 #endif

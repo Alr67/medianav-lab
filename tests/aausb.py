@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import emmc
+from aoa_peer import Phone, check_bad_frames, expect_hangup
 from boot import insert_stick, make_stick, qmp_guest, rpc, wait_uart
 from ehci import check_fixture
 from guest_io import sha256
@@ -41,35 +42,60 @@ def check_exports(dll):
 
 
 def main(qemu, image):
+    for bridged in (False, True):
+        exchange(qemu, image, bridged)
+    print("PASS: CE AAU1: negotiation, 513-byte echo (fixture and lab phone), disconnect during read "
+          "and native USB handback")
+
+
+def prepare_guest(directory, image, program, *files):
     build = ROOT / "build"
     driver = build / "aau.dll"
     check_exports(driver)
-    with tempfile.TemporaryDirectory(prefix="aausb-", dir=build) as temp:
+    kernel = directory / "nk.raw"
+    kernel.write_bytes(load_kernel(image))
+    disk, (partition,) = emmc.format_disk(directory, [256])
+    emmc.tool(disk, "mmd", "-i", partition, "::/System")
+    emmc.tool(disk, "mcopy", "-i", partition, build / program, "::/System/UpgradeManager.exe")
+    emmc.tool(disk, "mcopy", "-i", partition, driver, "::/System/aausb.dll")
+    for path in files:
+        emmc.tool(disk, "mcopy", "-i", partition, path, "::/System/" + path.name)
+    stick = make_stick(directory)
+    emmc.tool(stick, "mcopy", "-i", stick.name, "-", "::/HANDOFF.TXT", data=b"LAB-USB\n")
+    return kernel, disk, stick
+
+
+def exchange(qemu, image, bridged):
+    with tempfile.TemporaryDirectory(prefix="aausb-", dir=ROOT / "build") as temp:
         directory = Path(temp)
-        kernel = directory / "nk.raw"
-        kernel.write_bytes(load_kernel(image))
-        disk, (partition,) = emmc.format_disk(directory, [256])
-        emmc.tool(disk, "mmd", "-i", partition, "::/System")
-        emmc.tool(disk, "mcopy", "-i", partition, build / "aausb-check.exe", "::/System/UpgradeManager.exe")
-        emmc.tool(disk, "mcopy", "-i", partition, driver, "::/System/aausb.dll")
-        stick = make_stick(directory)
-        emmc.tool(stick, "mcopy", "-i", stick.name, "-", "::/HANDOFF.TXT", data=b"LAB-USB\n")
+        kernel, disk, stick = prepare_guest(directory, image, "aausb-check.exe")
         before = sha256(stick)
         log = directory / "uart.log"
         command = board_command(qemu, kernel, disk, False)
-        with log.open("wb") as stream, qmp_guest(command, directory, stream) as vm:
-            wait_uart(log, b"LAB AAU attach peer\n", timeout=40)
-            rpc(vm, "device_add", driver="usb-lab-aoa", bus="usb-bus.0", port="1",
-                id="peer", negotiate=True)
-            wait_uart(log, b"fixture pending IN\n")
-            rpc(vm, "device_del", id="peer")
-            wait_uart(log, b"LAB AAU attach stick\n")
-            insert_stick(vm, stick)
-            wait_uart(log, b"LAB AAU OK\n")
+        if bridged:
+            check_bad_frames(command, directory)
+        with Phone() as phone, log.open("wb") as stream:
+            start = phone.guest if bridged else qmp_guest
+            with start(command, directory, stream) as vm:
+                wait_uart(log, b"LAB AAU attach peer\n", timeout=40)
+                rpc(vm, "device_add", **(phone.device() if bridged else {
+                    "driver": "usb-lab-aoa", "bus": "usb-bus.0", "port": "1",
+                    "id": "peer", "negotiate": True}))
+                if bridged:
+                    frame = phone.recv_frame(timeout=15)
+                    if len(frame) != 513:
+                        raise RuntimeError(f"Expected the guest's 513 bytes, got {len(frame)}")
+                    phone.send_frame(frame)
+                wait_uart(log, b"fixture pending IN\n")
+                rpc(vm, "device_del", id="peer")
+                if bridged:
+                    expect_hangup(phone)
+                wait_uart(log, b"LAB AAU attach stick\n")
+                insert_stick(vm, stick)
+                wait_uart(log, b"LAB AAU OK\n")
         check_fixture(log.read_bytes(), True, (513,))
         if sha256(stick) != before:
             raise RuntimeError("The read-only USB image changed")
-    print("PASS: CE AAU1: negotiation, 513-byte echo, disconnect during read and native USB handback")
 
 
 if __name__ == "__main__":

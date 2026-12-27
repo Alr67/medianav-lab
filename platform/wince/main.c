@@ -2,6 +2,9 @@
 #include <stddef.h>
 
 #include "lab.h"
+#ifdef LAB_PROJECTION
+#include "projection_wince.h"
+#endif
 #ifdef LAB_GPS
 #include "gps.h"
 #endif
@@ -88,6 +91,7 @@ enum {
     BI_BITFIELDS = 3, DIB_RGB_COLORS = 0, SRCCOPY = 0x00cc0020,
     WM_DESTROY = 0x0002, WM_PAINT = 0x000f, WM_CLOSE = 0x0010,
     WM_ERASEBKGND = 0x0014, WM_KEYDOWN = 0x0100, WM_LBUTTONDOWN = 0x0201,
+    WM_LBUTTONUP = 0x0202, WM_MOUSEMOVE = 0x0200, MK_LBUTTON = 1,
     WM_TIMER = 0x0113, VK_ESCAPE = 0x1b, PLAYER_TIMER = 1, STILL_ACTIVE = 259
 };
 
@@ -181,14 +185,36 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
     }
     case WM_ERASEBKGND:
         return 1;
+#ifdef LAB_PROJECTION
+    case LAB_FRAME:
+        if (!projection_draw(pixels))
+            lab_draw(pixels);
+        InvalidateRect(hwnd, NULL, 0);
+        return 0;
+    case WM_LBUTTONUP:
+    case WM_MOUSEMOVE:
+#endif
     case WM_LBUTTONDOWN: {
         int x = (short)(unsigned long)lparam;
         int y = (short)((unsigned long)lparam >> 16);
         if ((unsigned)x < WIDTH && (unsigned)y < HEIGHT) {
+#ifdef LAB_PROJECTION
+            if (message == WM_MOUSEMOVE && !(wparam & MK_LBUTTON))
+                return 0;
+            int touch = message == WM_LBUTTONDOWN ? AA_TOUCH_DOWN :
+                        message == WM_LBUTTONUP ? AA_TOUCH_UP : AA_TOUCH_MOVE;
+            if (projection_touch(touch, x, y) || message != WM_LBUTTONDOWN)
+                return 0;
+            int night = lab_night();
+#endif
 #ifdef LAB_GPS
             int previous = lab_showing_gps();
 #endif
             enum LabAction action = lab_tap(x, y);
+#ifdef LAB_PROJECTION
+            if (lab_night() != night)
+                projection_night(lab_night());
+#endif
             if (action == LAB_QUIT) {
                 DestroyWindow(hwnd);
                 return 0;
@@ -292,6 +318,13 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
                              0, 0, WIDTH, HEIGHT, NULL, NULL, instance, NULL);
     if (!window)
         goto cleanup;
+#ifdef LAB_PROJECTION
+    if (!projection_start(window)) {
+        NKDbgPrintfW(L"LAB projection FAIL thread\n");
+        DestroyWindow(window);
+        goto cleanup;
+    }
+#endif
     while ((status = GetMessageW(&msg, NULL, 0, 0)) > 0)
         DispatchMessageW(&msg);
     if (window)

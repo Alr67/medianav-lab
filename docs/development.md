@@ -144,6 +144,8 @@ Both clips are 15 seconds long. The Explorer tests close the player early.
 
 ## Check Android Auto components
 
+For the interactive phone simulator and complete USB session, see the [projection guide](projection.md). The smaller checks below isolate each component.
+
 With Git and a host C compiler, run four upstream tests in a separate checkout.
 
 ```sh
@@ -171,7 +173,7 @@ Look for `PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout
 | Test device already in accessory mode | The host configures the two bulk endpoints and exchanges data. |
 | Test device in its initial mode | The host requests the protocol version, sends six strings and requests a switch. The device disconnects and returns as `18d1:2d00`. |
 
-The [optional QEMU device](../rom/usb-lab-aoa.c) implements only the part of [Android Open Accessory 1.0](https://source.android.com/docs/core/interaction/accessories/aoa) used in this test. It accepts six UTF-8 strings in index order and echoes up to 16 KiB locally. It logs request numbers, indices and transfer lengths. It has no connection to host USB or Android.
+The [optional QEMU device](../rom/usb-lab-aoa.c) implements the part of [Android Open Accessory 1.0](https://source.android.com/docs/core/interaction/accessories/aoa) used in this test. It accepts six UTF-8 strings in index order and echoes up to 16 KiB locally. It logs request numbers, indices and transfer lengths. With `make test-aoa-peer`, the same guest also tests an external echo over an unnamed socket pair. Neither mode connects to host USB or Android.
 
 Both accessory runs recover from an empty read timeout and compare 13, 512, 513, 1,024 and 16,384 bytes, plus zero-length packets. The [host test](../tests/ehci.py) checks the sequence independently and unplugs the device during a final pending read. The guest must report `EHCI_GONE` before releasing the controller. This covers the portable transport layer. Android Auto projection, CE driver loading and timing on a physical unit are outside this test.
 
@@ -186,11 +188,11 @@ make test-aausb IMAGE=private/NK.bin
 Expect the following line after the guest has read a new USB stick.
 
 ```text
-PASS: CE AAU1: negotiation, 513-byte echo, disconnect during read and native USB handback
+PASS: CE AAU1: negotiation, 513-byte echo (fixture and lab phone), disconnect during read and native USB handback
 ```
 
-1. The [CE test application](../tests/aausb_wince.c) copies the driver from synthetic eMMC into guest RAM. It registers the stream driver, opens `AAU1:` and checks for an empty port.
-2. The [host test](../tests/aausb.py) plugs in the QEMU peer. The driver negotiates accessory mode and the application verifies all 513 bytes of a round trip through `WriteFile` and `ReadFile`.
+1. The [CE harness](../tests/accessory_wince.c) copies the driver from synthetic eMMC into guest RAM. It registers the stream driver, opens `AAU1:` and checks for an empty port.
+2. The [host test](../tests/aausb.py) runs once with QEMU's echo and again with the Python peer. The driver negotiates accessory mode and the [application](../tests/aausb_wince.c) verifies all 513 bytes of a round trip through `WriteFile` and `ReadFile`.
 3. QEMU reports the next read waiting on the empty endpoint. The test removes the device and expects zero bytes and CE error 1167 (`ERROR_DEVICE_NOT_CONNECTED`).
 4. The application stops, closes and deregisters the driver. Only then does the test attach a fresh read-only FAT32 image to the same port. CE must read the marker at `\MD\HANDOFF.TXT`. The host checks that the image digest is unchanged.
 

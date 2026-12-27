@@ -105,9 +105,9 @@ int main(void)
     assert(lab_volume() == 0);
 
     tap(3);
-    assert(control(3).selected == 1 && control(7).selected == 1);
+    assert(control(3).selected == 1 && control(7).selected == 1 && lab_night());
     tap(8);
-    assert(control(8).selected == 1 && control(7).selected == 0);
+    assert(control(8).selected == 1 && control(7).selected == 0 && !lab_night());
     assert(draw() != dark);
     tap(0);
     assert(control(0).selected == 1 && draw() != dark);

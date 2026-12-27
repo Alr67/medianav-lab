@@ -40,8 +40,10 @@ function screenDigest(rgb565) {
   }
   return createHash("sha256").update(header).update(pixels).digest("hex");
 }
-if (process.argv[2] === "--reference") {
-  console.log(JSON.stringify([null, ...taps].map(tap => ({
+if (["--reference", "--projection"].includes(process.argv[2])) {
+  const steps = process.argv[2] === "--projection" ?
+    [[680, 430], [230, 300], [300, 430], [400, 300]] : taps;
+  console.log(JSON.stringify([null, ...steps].map(tap => ({
     tap, sha256: screenDigest(nextFrame(tap)),
   }))));
   process.exit(0);

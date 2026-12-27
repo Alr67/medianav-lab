@@ -83,6 +83,11 @@ int lab_volume(void)
     return state.volume;
 }
 
+int lab_night(void)
+{
+    return !state.daylight;
+}
+
 int lab_control(int index, LabControl *control)
 {
     if (index >= GO_HOME && index <= GO_DISPLAY) {

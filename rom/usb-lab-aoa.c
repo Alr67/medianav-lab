@@ -1,10 +1,17 @@
 /* SPDX-License-Identifier: MIT */
-/* Synthetic AOA 1.0 accessory endpoint for the Media Nav EHCI smoke test. */
+/*
+ * Synthetic AOA 1.0 accessory endpoint for the Media Nav EHCI smoke test.
+ * It echoes bulk data. With chardev=, it bridges bulk data to a lab phone peer
+ * instead: a u32 big-endian length then 1..16384 bytes, in both directions.
+ */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qemu/bswap.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
+#include "chardev/char-fe.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/usb/usb.h"
 #include "hw/usb/desc.h"
 
@@ -12,6 +19,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(USBLabAOA, USB_LAB_AOA)
 
 enum { AOA_GET_PROTOCOL = 51, AOA_SEND_STRING = 52, AOA_START = 53 };
+enum { FRAME_HEADER = 4, FRAME_MAX = 16384 };
 
 struct USBLabAOA {
     USBDevice parent_obj;
@@ -22,6 +30,15 @@ struct USBLabAOA {
     size_t used;
     bool zlp;
     bool echoed;
+
+    /* Phone bridge. One frame is buffered per direction; the socket holds the rest. */
+    CharFrontend phone;
+    bool up;                        /* the socket is open */
+    bool live;                      /* bulk traffic started, so a USB reset ends the session */
+    guint watch;                    /* pending write to the socket */
+    uint8_t rx[FRAME_HEADER + FRAME_MAX], tx[FRAME_HEADER + FRAME_MAX];
+    size_t rx_len, rx_pos;          /* received from the socket, payload read by the guest */
+    size_t tx_len, tx_pos;          /* guest frame, bytes written to the socket */
 };
 
 static const USBDescStrings names = {
@@ -78,11 +95,112 @@ static const USBDesc bootstrap = {
     .str = names,
 };
 
+static void phone_drop(USBLabAOA *s)
+{
+    s->up = false;
+    s->rx_len = s->rx_pos = s->tx_len = s->tx_pos = 0;
+    if (s->watch) {
+        g_source_remove(s->watch);
+        s->watch = 0;
+    }
+}
+
+/* Closing the socket tells the peer, and no byte of this session can reach the next one. */
+static void phone_hangup(USBLabAOA *s)
+{
+    if (s->up) {
+        phone_drop(s);
+        qemu_chr_fe_disconnect(&s->phone);
+    }
+}
+
+static gboolean phone_writable(void *unused, GIOCondition cond, void *opaque);
+
+static void phone_flush(USBLabAOA *s)
+{
+    while (s->tx_pos < s->tx_len) {
+        int ret = qemu_chr_fe_write(&s->phone, s->tx + s->tx_pos, s->tx_len - s->tx_pos);
+
+        if (ret > 0) {
+            s->tx_pos += ret;
+            continue;
+        }
+        if (ret < 0 && errno == EAGAIN) {
+            s->watch = qemu_chr_fe_add_watch(&s->phone, G_IO_OUT | G_IO_HUP, phone_writable, s);
+            if (s->watch) {
+                fprintf(stderr, "fixture phone backpressure\n");
+                return;
+            }
+        }
+        phone_hangup(s);
+        return;
+    }
+    s->tx_len = s->tx_pos = 0;
+}
+
+static gboolean phone_writable(void *unused, GIOCondition cond, void *opaque)
+{
+    USBLabAOA *s = opaque;
+
+    s->watch = 0;
+    phone_flush(s);
+    if (s->up && !s->tx_len) {
+        usb_wakeup(usb_ep_get(USB_DEVICE(s), USB_TOKEN_OUT, 2), 0);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+/* Ask only for the rest of the current header or payload: 0 while a frame waits for the guest. */
+static int phone_can_read(void *opaque)
+{
+    USBLabAOA *s = opaque;
+
+    if (s->rx_len < FRAME_HEADER) {
+        return FRAME_HEADER - s->rx_len;
+    }
+    return FRAME_HEADER + ldl_be_p(s->rx) - s->rx_len;
+}
+
+static void phone_read(void *opaque, const uint8_t *buf, int size)
+{
+    USBLabAOA *s = opaque;
+    uint32_t length;
+
+    assert(size <= phone_can_read(s));
+    memcpy(s->rx + s->rx_len, buf, size);
+    s->rx_len += size;
+    if (s->rx_len < FRAME_HEADER) {
+        return;
+    }
+    length = ldl_be_p(s->rx);
+    if (!length || length > FRAME_MAX) {
+        fprintf(stderr, "fixture phone bad frame\n");
+        phone_hangup(s);
+    } else if (s->rx_len == FRAME_HEADER + length && s->live) {
+        usb_wakeup(usb_ep_get(USB_DEVICE(s), USB_TOKEN_IN, 1), 0);
+    }
+}
+
+static void phone_event(void *opaque, QEMUChrEvent event)
+{
+    USBLabAOA *s = opaque;
+
+    if (event == CHR_EVENT_OPENED) {
+        s->up = true;
+    } else if (event == CHR_EVENT_CLOSED) {
+        phone_drop(s);
+    }
+}
+
 static void usb_lab_aoa_reset(USBDevice *dev)
 {
     USBLabAOA *s = USB_LAB_AOA(dev);
 
     timer_del(s->reattach);
+    if (s->live) {
+        phone_hangup(s);
+        s->live = false;
+    }
     s->stage = 0;
     s->used = 0;
     s->zlp = false;
@@ -149,6 +267,57 @@ static void usb_lab_aoa_control(USBDevice *dev, USBPacket *p, int request,
     p->status = USB_RET_STALL;
 }
 
+static void usb_lab_aoa_bridge(USBLabAOA *s, USBPacket *p)
+{
+    size_t n = p->iov.size;
+    bool out = p->pid == USB_TOKEN_OUT && p->ep->nr == 2;
+    bool in = p->pid == USB_TOKEN_IN && p->ep->nr == 1;
+
+    if (!s->up || !(in || (out && n <= FRAME_MAX))) {
+        p->status = USB_RET_STALL;
+        return;
+    }
+    s->live = true;
+
+    if (out) {
+        if (s->tx_len) {
+            p->status = USB_RET_NAK;
+            return;
+        }
+        fprintf(stderr, "fixture OUT %zu\n", n);
+        if (n) {                    /* a zero-length packet carries no frame */
+            stl_be_p(s->tx, n);
+            usb_packet_copy(p, s->tx + FRAME_HEADER, n);
+            s->tx_len = FRAME_HEADER + n;
+            phone_flush(s);
+        }
+    } else {
+        size_t length = s->rx_len < FRAME_HEADER ? 0 : ldl_be_p(s->rx);
+
+        if (!length || s->rx_len < FRAME_HEADER + length) {
+            if (s->echoed) {
+                s->echoed = false;
+                fprintf(stderr, "fixture pending IN\n");
+            }
+            p->status = USB_RET_NAK;
+            return;
+        }
+        n = MIN(n, length - s->rx_pos);
+        usb_packet_copy(p, s->rx + FRAME_HEADER + s->rx_pos, n);
+        s->rx_pos += n;
+        s->echoed = true;
+        fprintf(stderr, "fixture IN %zu\n", n);
+        /*
+         * A short packet ends the frame. A multiple of 512 that exactly fills
+         * the guest's read keeps it, so the next read gets the zero-length packet.
+         */
+        if (n < p->iov.size || (s->rx_pos == length && length % 512)) {
+            s->rx_len = s->rx_pos = 0;
+            qemu_chr_fe_accept_input(&s->phone);
+        }
+    }
+}
+
 static void usb_lab_aoa_data(USBDevice *dev, USBPacket *p)
 {
     USBLabAOA *s = USB_LAB_AOA(dev);
@@ -156,6 +325,10 @@ static void usb_lab_aoa_data(USBDevice *dev, USBPacket *p)
 
     if (dev->usb_desc != &accessory || !dev->configuration) {
         p->status = USB_RET_STALL;
+        return;
+    }
+    if (qemu_chr_fe_backend_connected(&s->phone)) {
+        usb_lab_aoa_bridge(s, p);
         return;
     }
 
@@ -203,15 +376,23 @@ static void usb_lab_aoa_realize(USBDevice *dev, Error **errp)
     dev->usb_desc = s->negotiate ? &bootstrap : &accessory;
     usb_desc_init(dev);
     s->reattach = timer_new_ms(QEMU_CLOCK_VIRTUAL, usb_lab_aoa_switch, s);
+    if (qemu_chr_fe_backend_connected(&s->phone)) {
+        qemu_chr_fe_set_handlers(&s->phone, phone_can_read, phone_read, phone_event,
+                                 NULL, s, NULL, true);
+    }
 }
 
 static void usb_lab_aoa_unrealize(USBDevice *dev)
 {
-    timer_free(USB_LAB_AOA(dev)->reattach);
+    USBLabAOA *s = USB_LAB_AOA(dev);
+
+    phone_hangup(s);
+    timer_free(s->reattach);
 }
 
 static const Property usb_lab_aoa_properties[] = {
     DEFINE_PROP_BOOL("negotiate", USBLabAOA, negotiate, false),
+    DEFINE_PROP_CHR("chardev", USBLabAOA, phone),
 };
 
 static void usb_lab_aoa_class(ObjectClass *oc, const void *data)

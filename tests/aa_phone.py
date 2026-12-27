@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Positive-path Android Auto phone fixture for the head unit core in a disposable emulator.
+
+    context = make_identity(private_temp_directory)    # then stage unit.pem and unit.key in the guest
+    session = Session(phone, context)                  # phone: aoa_peer.Phone
+    session.connect()
+    session.open_input()
+    session.start_video()
+    session.send_video(access_unit)
+    action, x, y = session.read_touch()
+    session.goodbye()
+
+The phone is the TLS server. Anything out of order raises, except guest pings, which are answered.
+"""
+
+from pathlib import Path
+import ssl
+import struct
+import subprocess
+import tempfile
+import time
+
+CONTROL, INPUT, SENSOR, VIDEO, MEDIA, SPEECH, SYSTEM, MIC = range(8)  # channels
+
+_FIRST, _LAST, _CHANNEL_CONTROL, _ENCRYPTED = 1, 2, 4, 8  # frame flags
+# Plaintext per frame: with the TLS overhead and headers it still fits one 16384-byte lab frame.
+_CHUNK = 16000
+
+
+def make_identity(directory: Path) -> ssl.SSLContext:
+    """Writes unit.pem and unit.key for the guest. The phone's own key does not outlive this call."""
+    def certificate(folder, name):
+        cert, key = Path(folder) / f"{name}.pem", Path(folder) / f"{name}.key"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
+                        "-subj", f"/CN=lab-{name}", "-keyout", key, "-out", cert],
+                       check=True, capture_output=True, timeout=60)
+        return cert, key
+
+    unit, _ = certificate(directory, "unit")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_verify_locations(unit)
+    with tempfile.TemporaryDirectory(dir=directory) as private:
+        context.load_cert_chain(*certificate(private, "phone"))
+    return context
+
+
+def _require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def _pairs(body):
+    """(field number, value) of a protobuf message: only the varint and bytes types the unit sends."""
+    position = 0
+
+    def varint():
+        nonlocal position
+        value = 0
+        for shift in range(0, 64, 7):
+            _require(position < len(body), "Truncated protobuf integer")
+            byte = body[position]
+            position += 1
+            _require(shift < 63 or byte <= 1, "Oversized protobuf integer")
+            value |= (byte & 0x7f) << shift
+            if byte < 0x80:
+                return value
+
+    while position < len(body):
+        number, wire = divmod(varint(), 8)
+        _require(0 < number < 1 << 29 and wire in (0, 2), "Invalid or unsupported protobuf field")
+        value = varint()
+        if wire == 2:
+            _require(position + value <= len(body), "Truncated protobuf field")
+            value, position = body[position:position + value], position + value
+        yield number, value
+
+
+def fields(body):
+    """{field number: value}. The unit's padding field (2000) is just another entry."""
+    return dict(_pairs(body))
+
+
+def decode_touch(body):
+    event = fields(fields(body)[3])
+    pointer = fields(event[1])
+    return event[3], pointer[1], pointer[2]
+
+
+class Session:
+    timeout = 30  # seconds for each wait on the guest; the emulated CPU is slow
+
+    def __init__(self, peer, context: ssl.SSLContext):
+        self.peer = peer
+        self._incoming, self._outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self._tls = context.wrap_bio(self._incoming, self._outgoing, server_side=True)
+        self._received = bytearray()  # guest frames are a byte stream: AA frames may be split or joined
+        self._encrypted = False
+
+    def send(self, channel, msg_id, body=b"", control=False):
+        message = msg_id.to_bytes(2, "big") + body
+        for offset in range(0, len(message), _CHUNK):
+            chunk = message[offset:offset + _CHUNK]
+            flags = ((_FIRST if offset == 0 else 0) | (_LAST if offset + _CHUNK >= len(message) else 0)
+                     | (_CHANNEL_CONTROL if control else 0))
+            total = len(message).to_bytes(4, "big") if flags & (_FIRST | _LAST) == _FIRST else b""
+            if self._encrypted:
+                self._tls.write(chunk)
+                chunk = self._outgoing.read()
+                flags |= _ENCRYPTED
+            self.peer.send_frame(struct.pack(">BBH", channel, flags, len(chunk)) + total + chunk, self.timeout)
+
+    def recv(self):
+        """The next guest message: (channel, control, msg_id, body)."""
+        while len(self._received) < 4 or len(self._received) < 4 + int.from_bytes(self._received[2:4], "big"):
+            self._received += self.peer.recv_frame(self.timeout)
+        channel, flags, size = struct.unpack_from(">BBH", self._received)
+        payload = bytes(self._received[4:4 + size])
+        del self._received[:4 + size]
+        # The unit never splits a message over several AA frames.
+        _require(flags & (_FIRST | _LAST) == _FIRST | _LAST, f"Fragmented guest message, flags {flags}")
+        _require(bool(flags & _ENCRYPTED) == self._encrypted, f"Wrong encryption, flags {flags}")
+        if self._encrypted:
+            self._incoming.write(payload)
+            plain = bytearray()
+            try:
+                while chunk := self._tls.read(65536):
+                    plain += chunk
+            except ssl.SSLWantReadError:
+                pass
+            payload = bytes(plain)
+        _require(len(payload) >= 2, "Guest message without an id")
+        return channel, bool(flags & _CHANNEL_CONTROL), int.from_bytes(payload[:2], "big"), payload[2:]
+
+    def expect(self, channel, msg_id, control=False):
+        """The body of the next message, which must be this one."""
+        while True:
+            got_channel, got_control, got_id, body = self.recv()
+            if (got_channel, got_id, got_control) == (channel, msg_id, control):
+                return body
+            _require(self._encrypted and (got_channel, got_id) == (CONTROL, 11),
+                     f"Expected channel {channel} message {msg_id:#06x}, got channel {got_channel} "
+                     f"message {got_id:#06x}, control {got_control}")
+            self.send(CONTROL, 12, body)  # ping response
+
+    def connect(self):
+        """Version exchange, TLS 1.2 with the unit's certificate verified, service discovery."""
+        _require(self.expect(CONTROL, 1) == b"\0\1\0\1", "Unexpected version request")
+        self.send(CONTROL, 2, struct.pack(">HHH", 1, 7, 0))
+        done = False
+        while not done:
+            self._incoming.write(self.expect(CONTROL, 3))
+            try:
+                self._tls.do_handshake()
+                done = True
+            except ssl.SSLWantReadError:
+                pass
+            if self._outgoing.pending:
+                self.send(CONTROL, 3, self._outgoing.read())
+        _require(self._tls.version() == "TLSv1.2", f"Negotiated {self._tls.version()}")
+        _require(fields(self.expect(CONTROL, 4)).get(1) == 0, "Authentication did not complete")
+        self._encrypted = True
+        self.send(CONTROL, 5, b"\x2a\x09TestPhone")  # service discovery request, field 5
+        services = [fields(value).get(1) for number, value in _pairs(self.expect(CONTROL, 6)) if number == 1]
+        # Without a Bluetooth address the unit announces channels 1..7.
+        _require(services == list(range(INPUT, MIC + 1)), f"Unexpected services: {services}")
+
+    def open_channel(self, channel):
+        self.send(channel, 7, bytes((0x08, 0, 0x10, channel)), control=True)
+        _require(fields(self.expect(channel, 8, control=True)).get(1) == 0, f"Channel {channel} did not open")
+
+    def open_input(self):
+        self.open_channel(INPUT)
+        self.send(INPUT, 0x8002)  # key binding, no keys
+        _require(fields(self.expect(INPUT, 0x8003)).get(1) == 0, "Input binding failed")
+
+    def start_media(self, channel):
+        """Open, set up and start VIDEO, MEDIA, SPEECH or SYSTEM. The session id is the channel number."""
+        self.open_channel(channel)
+        self.send(channel, 0x8000, bytes((0x08, 3 if channel == VIDEO else 1)))  # setup: H.264 or PCM
+        config = fields(self.expect(channel, 0x8003))
+        _require(config.get(1) == 2 and config.get(2, 0) >= 1 and config.get(3) == 0, f"Bad media config: {config}")
+        if channel == VIDEO:
+            self._expect_focus(True)
+        self.send(channel, 0x8001, bytes((0x08, channel, 0x10, 0)))  # start: session, configuration 0
+
+    def start_video(self):
+        self.start_media(VIDEO)
+
+    def send_media(self, channel, payload):
+        """One timestamped media message, then its acknowledgement."""
+        self.send(channel, 0, struct.pack(">Q", time.monotonic_ns() // 1000) + payload)
+        ack = fields(self.expect(channel, 0x8004))
+        _require(ack.get(1) == channel and ack.get(2) == 1, f"Bad acknowledgement: {ack}")
+
+    def send_video(self, access_unit: bytes):
+        """Annex-B H.264. The first access unit carries the codec configuration (SPS, PPS) and a keyframe."""
+        self.send_media(VIDEO, access_unit)
+
+    def read_touch(self):
+        """(action, x, y) of the next touch report from the guest."""
+        return decode_touch(self.expect(INPUT, 0x8001))
+
+    def _expect_focus(self, projected):
+        focus = fields(self.expect(VIDEO, 0x8008))
+        _require(focus.get(1) == (1 if projected else 2) and focus.get(2) == 0, f"Unexpected video focus: {focus}")
+
+    def focus(self, projected: bool):
+        """The phone asks for its screen, or for the unit's own (its exit button), and the unit agrees."""
+        self.send(VIDEO, 0x8007, bytes((0x10, 1 if projected else 2)))
+        self._expect_focus(projected)
+
+    def goodbye(self):
+        self.send(CONTROL, 15, b"\x08\x01")
+        self.expect(CONTROL, 16)

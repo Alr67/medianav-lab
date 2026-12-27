@@ -31,6 +31,12 @@ Double-click **My Device** to open the file browser. A read-only USB image can a
 
 The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts at the kernel entry point. The [media tests](docs/development.md#play-video-through-windows-ce) play synthetic clips through SnurkPlayer and measure stereo audio from the guest. The bootloader, factory application storage, vehicle electronics and physical speakers remain outside the verified path. This project has no installer for a car. Keep firmware, disk images and logs private.
 
+## Try phone projection
+
+The [wired projection demo](docs/projection.md) pairs a simulated phone with the Android Auto core inside Windows CE. With the optional dependencies installed, run `make demo-projection IMAGE=private/NK.bin`. Choose **Tester le son**, then **Simuler la coupure**. When the green button appears after reconnection, choose **Retour au poste** to restore the dashboard.
+
+The phone sends the lab's own test screens and tone. This exercises the virtual USB cable, video decoder, touch and audio. It does not run Google apps or connect to a real phone.
+
 ## Contribute
 
 | Goal | Start here | Check |
@@ -43,6 +49,7 @@ The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts 
 | Check playback and USB removal | [SnurkPlayer tests](docs/development.md#play-video-through-windows-ce) | `make test-media` with the lab toolchains, an external player and a kernel |
 | Test USB without a ROM | [Android Auto component setup](docs/development.md#check-android-auto-components) | [`make test-ehci`](docs/development.md#exercise-usb-on-mips-without-a-rom) runs the USB host against a simulated accessory in QEMU |
 | Check USB recovery in CE | [Stream driver test](docs/development.md#return-the-usb-port-to-windows-ce) | `make test-aausb IMAGE=private/NK.bin` checks that CE reads a new stick after disconnect |
+| Test wired projection in CE | [Phone simulator and setup](docs/projection.md) | `make test-projection test-projection-demo IMAGE=private/NK.bin` checks video, touch, audio, microphone and reconnect |
 | Explore other integrations | [Existing projects and next experiments](docs/projects.md) | See which checks need the original LG applications, a phone or vehicle hardware |
 
 The lab's source code is [MIT licensed](LICENSE). The [Noto Sans masks](third_party/font/SOURCE.md) have their [own license](third_party/font/LICENSE). QEMU and all external projects retain their upstream licenses. No firmware is distributed here.

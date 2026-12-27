@@ -1,0 +1,43 @@
+--- a/platform/windows/audio.c
++++ b/platform/windows/audio.c
+@@ -85,6 +85,9 @@
+     int i = ch - AA_CH_MEDIA;
+     size_t k;
+     if (i < 0 || i > 2) return;
++#ifdef _WIN32_WCE
++    if (!len) return;
++#endif
+     if (!out[i].rec_tried) {
+         out[i].rec_tried = 1;
+         out[i].rec = record_open(rec_name[i]);
+@@ -92,6 +95,16 @@
+     if (out[i].rec) fwrite(pcm, 1, len, out[i].rec);
+     if (!out[i].h && !out[i].failed) {
+         WAVEFORMATEX f = { 0 };
++#ifdef _WIN32_WCE
++        /* The first open stream sets the shared clock, including 48 kHz microphone capture. */
++        if (i && !out[0].h && !out[0].failed) {
++            WAVEFORMATEX media = { WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0 };
++            if (waveOutOpen(&out[0].h, DEVICE, &media, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
++                plat_log("48 kHz media open failed before channel %d, microphone timing may be affected", ch);
++                out[0].h = NULL;  /* real media playback can retry */
++            }
++        }
++#endif
+         f.wFormatTag = WAVE_FORMAT_PCM;
+         f.nChannels = i == 0 ? 2 : 1;
+         f.nSamplesPerSec = i == 0 ? 48000 : 16000;
+@@ -102,9 +115,11 @@
+             plat_log("cannot open audio output for channel %d", ch);
+             out[i].failed = 1;
+             out[i].h = NULL;
+-        } else audio_playing = 1;
++        }
+     }
+-    if (!out[i].h || !len) return;
++    if (!out[i].h) return;
++    audio_playing = 1;
++    if (!len) return;
+     refill(ch, i);
+     for (; len; pcm += k, len -= k) {
+         k = len < OUT_BYTES ? len : OUT_BYTES;

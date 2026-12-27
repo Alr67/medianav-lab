@@ -1,0 +1,198 @@
+/* SPDX-License-Identifier: MIT */
+/* Test-only adapter between the upstream head unit, CE and the lab dashboard. */
+#include "accessory_wince.h"
+#include "lab.h"
+#include "projection_wince.h"
+#include "video.h"
+#include "win.h"
+#include "ehci.h"
+
+IMPORT BOOL PostMessageW(HWND, unsigned, unsigned, long);
+static HWND window;
+static HANDLE mutex, port;
+static VideoDecoder *decoder;
+static unsigned short frame[AA_WIDTH * AA_HEIGHT];
+static int projected, have_frame, pressed, night, failed;
+
+void core_lock(void) { WaitForSingleObject(mutex, INFINITE); }
+void core_unlock(void) { ReleaseMutex(mutex); }
+FILE *record_open(const char *name) { (void)name; return NULL; }
+uint64_t plat_time_us(void) { return (uint64_t)GetTickCount() * 1000; }
+
+void plat_log(const char *format, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, format);
+    _vsnprintf(line, sizeof(line), format, ap);
+    va_end(ap);
+    line[sizeof(line) - 1] = 0;
+    NKDbgPrintfW(L"LAB core %hs\n", line);
+}
+
+int plat_usb_write(const uint8_t *data, size_t length)
+{
+    DWORD written = 0;
+    if (!port)
+        return -1;
+    BOOL sent = WriteFile(port, data, length, &written, NULL);
+    if (!sent && GetLastError() == ERROR_DEVICE_NOT_CONNECTED) {
+        /* A microphone packet or video ACK can see the unplug before ReadFile. */
+        port = NULL;
+        return -1;
+    }
+    if (!sent || written != length) {
+        failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+void plat_show(int on)
+{
+    projected = on;
+    if (!on) {
+        have_frame = pressed = 0;
+        if (!video_reset(decoder))
+            failed = 1;
+        if (!PostMessageW(window, LAB_FRAME, 0, 0))
+            failed = 1;
+    }
+}
+
+int plat_video(const uint8_t *data, size_t length)
+{
+    /* h264bsd removes emulation-prevention bytes in place. */
+    static unsigned char writable[AA_VIDEO_MSG_MAX];
+    if (length > sizeof(writable))
+        return 1;
+    memcpy(writable, data, length);
+    if (!video_decode(decoder, writable, length, frame)) {
+        NKDbgPrintfW(L"LAB projection FAIL decoding %u bytes\n", (unsigned)length);
+        failed = 1;
+        return 1;
+    }
+    have_frame = 1;
+    if (!PostMessageW(window, LAB_FRAME, 0, 0))
+        failed = 1;
+    return 0;
+}
+
+int projection_draw(unsigned short *pixels)
+{
+    core_lock();
+    int visible = projected && have_frame;
+    if (visible)
+        memcpy(pixels, frame, sizeof(frame));
+    core_unlock();
+    return visible;
+}
+
+int projection_touch(int action, int x, int y)
+{
+    core_lock();
+    int visible = projected && have_frame;
+    if (visible && (action == AA_TOUCH_DOWN || pressed)) {
+        pressed = action != AA_TOUCH_UP;
+        aa_touch(action, x, y);
+    }
+    core_unlock();
+    return visible;
+}
+
+void projection_night(int enabled)
+{
+    core_lock();
+    night = enabled;
+    if (port)
+        aa_night(night);
+    core_unlock();
+}
+
+static BOOL session(HANDLE device)
+{
+    static BYTE input[EHCI_BULK_MAX];
+    BOOL ok = FALSE;
+    core_lock();
+    port = device;
+    aa_start();
+    aa_night(night);
+    core_unlock();
+    for (;;) {
+        DWORD count = 0;
+        if (!ReadFile(device, input, sizeof(input), &count, NULL)) {
+            DWORD error = GetLastError();
+            ok = error == ERROR_DEVICE_NOT_CONNECTED;
+            NKDbgPrintfW(L"LAB projection disconnect %lu\n", error);
+            break;
+        }
+        core_lock();
+        int result = aa_usb_data(input, count);
+        /* After an unplug AAU_Read reports the same error on the next read. */
+        int stop = failed || (result < 0 && port);
+        core_unlock();
+        if (stop) {
+            ok = result == AA_BYE;
+            NKDbgPrintfW(L"LAB projection session %d\n", result);
+            break;
+        }
+    }
+    core_lock();
+    port = NULL;
+    plat_mic(0);
+    plat_show(0);
+    ok = ok && !failed && !aa_damaged && !aa_mended;
+    core_unlock();
+    return ok;
+}
+
+static void microphone(int event)
+{
+    if (event == MIC_CLOSED)
+        NKDbgPrintfW(L"LAB projection microphone closed\n");
+}
+
+static BOOL load_pem(const wchar_t *path, char *buffer)
+{
+    HANDLE file = CreateFileW(path, GENERIC_READ, 1, NULL, OPEN_EXISTING, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return FALSE;
+    DWORD length = 0;
+    BOOL ok = ReadFile(file, buffer, 4096, &length, NULL);
+    if (!CloseHandle(file) || !ok || !length || length >= 4096)
+        return FALSE;
+    buffer[length] = 0;
+    return TRUE;
+}
+
+static DWORD run(void *unused)
+{
+    static char certificate[4096], key[4096];
+    (void)unused;
+    decoder = video_open();
+    if (!decoder || !load_pem(L"\\Storage Card\\System\\unit.pem", certificate) ||
+        !load_pem(L"\\Storage Card\\System\\unit.key", key) || aa_init(certificate, key)) {
+        NKDbgPrintfW(L"LAB projection FAIL init\n");
+        video_close(decoder);
+        return 1;
+    }
+    audio_mic_event = microphone;
+    audio_init();
+    BOOL ok = run_accessory(session) && run_accessory(session);
+    video_close(decoder);
+    if (!ok || !check_stick()) {
+        NKDbgPrintfW(L"LAB projection FAIL session or handback\n");
+        return 1;
+    }
+    NKDbgPrintfW(L"LAB projection OK\n");
+    return 0;
+}
+
+int projection_start(void *hwnd)
+{
+    window = hwnd;
+    night = lab_night();
+    mutex = CreateMutexW(NULL, FALSE, NULL);
+    HANDLE thread = mutex ? CreateThread(NULL, 0, run, NULL, 0, NULL) : NULL;
+    return thread && CloseHandle(thread);
+}

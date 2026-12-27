@@ -21,7 +21,7 @@ def rpc(vm, command, **arguments):
     while select.select([vm.stdout], [], [], 5)[0]:
         line = vm.stdout.readline()
         if not line:
-            raise RuntimeError(f"QEMU exited while handling {command}")
+            raise EOFError(f"QEMU exited while handling {command}")
         # With icount alignment QEMU also writes its drift warning to stdout.
         if line.startswith(b"Warning: The guest is now late by "):
             print(line.decode().strip(), flush=True)
@@ -34,7 +34,7 @@ def rpc(vm, command, **arguments):
     raise TimeoutError(f"No response to {command}")
 
 
-def wait_uart(path, event, count=1, timeout=15):
+def wait_uart(path, event, count=1, timeout=15, *, vm=None, interval=0.05):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         log = path.read_bytes()
@@ -44,7 +44,9 @@ def wait_uart(path, event, count=1, timeout=15):
             raise RuntimeError("Guest reported a failed check")
         if log.count(event) >= count:
             return
-        time.sleep(0.05)
+        if vm is not None and vm.poll() is not None:
+            raise EOFError("QEMU exited before the guest event")
+        time.sleep(interval)
     raise TimeoutError(f"Missing guest event {event!r} #{count}")
 
 
@@ -208,14 +210,15 @@ def guest(qemu, image, directory, *, desktop, stick=None, audio="none", player=N
 
 
 @contextmanager
-def qmp_guest(command, directory, log):
+def qmp_guest(command, directory, log, *, pass_fds=()):
     with subprocess.Popen(command + ["-qmp", "stdio"], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=log, bufsize=0,
+                          stdout=subprocess.PIPE, stderr=log, bufsize=0, pass_fds=pass_fds,
                           env={**os.environ, "TMPDIR": str(directory)}) as vm:
         try:
             rpc(vm, "qmp_capabilities")
             yield vm
-            rpc(vm, "quit")
+            if vm.poll() is None:
+                rpc(vm, "quit")
             if vm.wait(timeout=5):
                 raise RuntimeError(f"QEMU exited with {vm.returncode}")
         finally:

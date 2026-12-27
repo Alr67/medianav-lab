@@ -129,6 +129,7 @@ make test-desktop IMAGE=private/NK.bin
 make test-boot IMAGE=private/NK.bin
 make test-usb IMAGE=private/NK.bin
 make test-aausb IMAGE=private/NK.bin
+make test-projection test-projection-demo IMAGE=private/NK.bin
 make test-gps test-gps-ui IMAGE=private/NK.bin
 make test-storage IMAGE=private/NK.bin
 make test-audio IMAGE=private/NK.bin
@@ -142,6 +143,7 @@ make test-duplex IMAGE=private/NK.bin
 | `test-boot` | [Windows CE and web toolchains](development.md), Node.js, sfdisk, mtools | LG launcher starts the demo. Fourteen whole-screen captures match the WebAssembly reference across 13 taps. |
 | `test-usb` | Same as `test-boot` except sfdisk | Explorer opens **MD** on a temporary read-only USB image and launches `Lab.exe`. The same 14 frames match and **Quitter** returns to Explorer. |
 | [`test-aausb`](development.md#return-the-usb-port-to-windows-ce) | CE compiler and SDK, Android Auto checkout, sfdisk, mtools | The stream driver exchanges 513 bytes with a synthetic peer. CE reads another USB disk after the peer disconnects. |
+| [`test-projection` and `test-projection-demo`](projection.md) | `test-aausb` tools, BearSSL, h264bsd, x264, GNU patch, OpenSSL, web toolchain, Node.js and GStreamer | Two simulated phone sessions in one boot. The tests verify touch, video, audio, microphone data, dashboard state and USB handback. |
 | [`test-gps` and `test-gps-ui`](development.md#read-a-simulated-gps-in-windows-ce) | CE compiler and SDK, minmea, sfdisk, mtools. Web build and Node.js for the screen check. | COM4 receives paired position updates at 1 Hz. The dashboard clears stale coordinates, reacquires a fix and reopens the port. |
 | `test-storage` | Windows CE toolchain, sfdisk, mtools | CE reads a distinct marker on each of four volumes, then creates, flushes, reopens and verifies a 4 KiB file on each. The base disk's full SHA-256 is unchanged after exit. |
 | `test-audio` | Windows CE toolchain, sfdisk, mtools | Nine half-second waveOut clips. The test checks every channel sign at 48 kHz, the pitch after rate changes, mono duplication and total duration. |
