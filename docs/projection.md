@@ -32,11 +32,13 @@ With existing checkouts, set `BEARSSL`, `H264BSD`, `AA`, `RETRO` and `WINCE_SDK`
 Start at low speaker volume. Wait for **Téléphone simulé**. The first boot includes a pause while CE prepares the USB driver.
 
 1. Choose **Tester le son**. The waveform changes and the phone sends half a second of 400 Hz audio. Choose **Rejouer le son** to repeat.
-2. Choose **Voir le poste → Radio → FM 103,2**. The phone stays connected. Touch **Android Auto** in the top bar to see the last phone screen again. You can repeat this switch.
+2. Choose **Voir le poste → Radio → FM 103,2**. Under **Audio téléphone**, change the volume with **−** and **+**. Use **Couper** to mute or **Rétablir** to restore the previous level. Touch **Android Auto** in the top bar, then **Rejouer le son** to hear the difference.
 3. Choose **Simuler la coupure**. The dashboard reappears without the phone shortcut. The phone reconnects automatically on the same port. Look for **De retour !** and the green button.
 4. Choose **Terminer**. The phone ends the session and CE reads a marker from a separate read-only USB stick. The dashboard still shows **FM 103,2**. Choose **Quitter** or close the QEMU window to finish.
 
-![The lab dashboard showing FM 103,2 selected and an Android Auto shortcut next to Quitter](projection-radio.png)
+![The lab radio with FM 103,2 selected, phone volume at 6, a Couper button and the Android Auto shortcut](projection-radio.png)
+
+The phone starts at **6/10**, about 4 dB below full output on the tested CE image. **0** is silent. The level applies to media, speech and alerts, including sound already queued in CE. It survives the simulated cable interruption and resets when the demo exits. It leaves the microphone and the PC's master volume alone.
 
 During **Reprise...**, the dashboard stays usable until a new picture arrives. CE asks for a fresh stream once if the phone takes too long. If the second attempt also times out, choose **Réessayer**. Changing screens leaves the phone audio playing. Unplugging or ending the session discards queued phone audio. The lab radio simulates presets and produces no FM sound.
 
@@ -68,6 +70,8 @@ The [timeout tests](../tests/projection.py) leave the phone plugged in with its 
 On a read or write timeout, CE stops transfers, closes the microphone and restores the radio. The test changes the preset while the old phone is still attached, removes it and connects a fresh peer. The fixture polls its first emulated port up to 100 times at 100 ms intervals for removal. A stuck cable beyond that window fails the test.
 
 The [audio check](../tests/projection_audio.py) sends two seconds of distinct tones on the left and right media channels, the speech stream and the system stream. It measures each frequency in 20 ms windows during a trip to the radio and back. The test allows up to 128 ms of remaining WAV output for buffered samples and request delivery. It also checks for silence during the next prefill. The WAV omits idle time and cannot predict when a car speaker goes quiet.
+
+A second boot starts with speech at **3/10**. The phone stops reading microphone packets, blocking a USB write. The dashboard must still mute all three output streams. After the touch and audio buffers settle, every recorded sample must be zero through reconnection and the start of new playback. **Rétablir** must bring back all four tones at the previous level. The [CE adapter](../tests/projection_wince.c) applies `waveOutSetVolume` to each open phone stream before its first write and on each adjustment. The gain curve is specific to the tested kernel.
 
 On unplug and on orderly shutdown, the lab calls `waveOutReset` on all open outputs. Reusing the 16 kHz handles after reset left a few samples of the previous speech or alert in the next connection's silent prefill. CE now closes those two outputs and opens them again on demand. The 48 kHz media output stays open to preserve the microphone clock.
 

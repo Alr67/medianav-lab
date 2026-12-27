@@ -18,6 +18,8 @@ static int retried, failed;
 /* The window thread takes only ui. The other threads take the core lock
    first, then release ui before decoding or calling the phone. */
 static CRITICAL_SECTION ui;
+static HWAVEOUT outputs[3];
+static DWORD gain;
 static HANDLE wake;
 static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
 static unsigned short frames[2][AA_WIDTH * AA_HEIGHT];
@@ -230,6 +232,35 @@ void projection_night(int enabled)
     SetEvent(wake);
 }
 
+static void set_gain(HWAVEOUT stream)
+{
+    /* A null handle could address the entire output device. */
+    if (stream && waveOutSetVolume(stream, gain))
+        NKDbgPrintfW(L"LAB projection FAIL volume\n");
+}
+
+/* Register before the first write and unregister before close. The UI can
+   then mute queued audio even if a USB write holds the protocol lock. */
+void audio_handle(int i, HWAVEOUT stream)
+{
+    EnterCriticalSection(&ui);
+    outputs[i] = stream;
+    set_gain(stream);
+    LeaveCriticalSection(&ui);
+}
+
+void projection_volume(void)
+{
+    /* Measured on CE, about one dB per percentage point near full scale. */
+    static const unsigned percent[] = {0, 70, 80, 85, 90, 94, 96, 97, 98, 99, 100};
+    DWORD level = percent[lab_volume()] * 65535 / 100;
+    EnterCriticalSection(&ui);
+    gain = level | (level << 16);
+    for (int i = 0; i < 3; ++i)
+        set_gain(outputs[i]);
+    LeaveCriticalSection(&ui);
+}
+
 void projection_resume(void)
 {
     EnterCriticalSection(&ui);
@@ -348,6 +379,7 @@ int projection_start(void *hwnd)
     window = hwnd;
     night = lab_night();
     InitializeCriticalSection(&ui);
+    projection_volume();
     mutex = CreateMutexW(NULL, FALSE, NULL);
     wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!mutex || !wake)

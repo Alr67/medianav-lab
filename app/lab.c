@@ -4,7 +4,7 @@
 
 enum Page { HOME, RADIO, MEDIA, DISPLAY_SETTINGS, PAGE_COUNT, POSITION };
 enum Action {
-    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT, PHONE
+    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT, PHONE, MUTE
 };
 enum Icon { HOUSE, RECEIVER, PLAYER, SUN, SPEAKER, PAUSE, RIGHT, MARK };
 
@@ -34,14 +34,14 @@ static struct {
     enum LabPhone phone;
     enum LabGps gps;
     LabPosition position;
-    int volume, preset, playing, daylight, mkv;
+    int volume, unmuted, preset, playing, daylight, mkv;
 } state;
 static const Palette *p;
 
 void lab_reset(void)
 {
     state.page = HOME;
-    state.volume = 6;
+    state.volume = state.unmuted = 6;
     state.preset = 0;
     state.playing = 0;
     state.daylight = 0;
@@ -59,11 +59,6 @@ void lab_set_player(enum LabPlayer player)
 void lab_set_phone(enum LabPhone phone)
 {
     state.phone = phone;
-}
-
-static int first_page_action(void)
-{
-    return PHONE + (state.phone != LAB_NO_PHONE);
 }
 
 void lab_set_gps(enum LabGps status, const LabPosition *position)
@@ -89,6 +84,11 @@ static int usb_page(void)
     return state.page == MEDIA && state.player != LAB_SIMULATED;
 }
 
+static int first_page_action(void)
+{
+    return state.phone ? MUTE + !usb_page() : PHONE;
+}
+
 int lab_volume(void)
 {
     return state.volume;
@@ -109,6 +109,8 @@ int lab_control(int index, LabControl *control)
         LabRect bounds = {right ? 650 : 536, 276, 104, 63};
         if (usb_page())
             *control = (LabControl){bounds, right ? "MKV" : "AVI", state.mkv == right};
+        else if (state.phone)
+            *control = (LabControl){bounds, right ? "Augmenter le volume du téléphone" : "Baisser le volume du téléphone", -1};
         else
             *control = (LabControl){bounds, right ? "Augmenter le volume de démo" : "Baisser le volume de démo", -1};
     } else if (index == QUIT) {
@@ -117,6 +119,8 @@ int lab_control(int index, LabControl *control)
         *control = (LabControl){{435, 19, 198, 54},
                                 state.phone == LAB_PHONE_WAITING ? "Reprise..." :
                                 state.phone == LAB_PHONE_RETRY ? "Réessayer" : "Android Auto", -1};
+    } else if (index == MUTE && state.phone && !usb_page()) {
+        *control = (LabControl){{650, 168, 104, 54}, state.volume ? "Couper" : "Rétablir", -1};
     } else {
         int action;
         if (index < first_page_action())
@@ -183,6 +187,8 @@ enum LabAction lab_tap(int x, int y)
             state.volume -= state.volume > 0;
         else if (action == SIDE_RIGHT)
             state.volume += state.volume < 10;
+        else if (action == MUTE && state.phone)
+            state.volume = state.volume ? 0 : state.unmuted;
         else if (state.page == HOME)
             state.page = action == first_page_action() ? RADIO : POSITION;
         else if (state.page == POSITION)
@@ -193,6 +199,8 @@ enum LabAction lab_tap(int x, int y)
             state.playing = !state.playing;
         else if (state.page == DISPLAY_SETTINGS)
             state.daylight = action - first_page_action();
+        if (state.volume)
+            state.unmuted = state.volume;
         return LAB_NONE;
     }
     return LAB_NONE;
@@ -445,12 +453,18 @@ static void side_panel(void)
         }
         return;
     }
-    text(536, 128, CAPTION, "AUDIO SIMULÉ", p->accent);
-    text(536, 162, TITLE, "Volume", p->ink);
+    text(536, 128, CAPTION, state.phone ? "AUDIO TÉLÉPHONE" : "AUDIO SIMULÉ", p->accent);
+    text(536, 162, TITLE, state.phone && !state.volume ? "Son coupé" : "Volume", p->ink);
     text(536, 215, DISPLAY, number, p->ink);
     text(597, 215, BODY, "/ 10", p->low);
-    round_fill((LabRect){706, 171, 48, 48}, 13, p->tint);
-    icon(SPEAKER, 730, 195, p->accent);
+    if (state.phone) {
+        lab_control(MUTE, &control);
+        round_fill(control.bounds, 11, state.volume ? p->raised : p->accent);
+        text(668, 201, BUTTON, control.label, state.volume ? p->ink : p->on_accent);
+    } else {
+        round_fill((LabRect){706, 171, 48, 48}, 13, p->tint);
+        icon(SPEAKER, 730, 195, p->accent);
+    }
     for (int i = 0; i < 10; i++) {
         round_fill((LabRect){536 + 22 * i, 243, 20, 6}, 3,
                    i < state.volume ? p->accent : p->edge);

@@ -3,6 +3,7 @@
 LIBRARY COREDLL.dll
 EXPORTS
 waveOutOpen
+waveOutSetVolume
 waveOutPrepareHeader
 waveOutWrite
 waveOutUnprepareHeader

@@ -84,16 +84,28 @@ int main(void)
     assert(control(9).selected == 1 && control(7).selected == 0);
     assert(draw() == dark);
     lab_set_phone(LAB_PHONE_READY);
+    assert(strcmp(control(4).label, "Baisser le volume du téléphone") == 0);
+    assert(strcmp(control(5).label, "Augmenter le volume du téléphone") == 0);
     assert(strcmp(control(7).label, "Android Auto") == 0);
     assert(lab_tap(536, 46) == LAB_RESUME_PHONE);
-    assert(control(10).selected == 1);
+    assert(control(11).selected == 1);
+    assert(strcmp(control(8).label, "Couper") == 0);
+    tap(4);
+    tap(8);
+    assert(lab_volume() == 0 && strcmp(control(8).label, "Rétablir") == 0);
+    lab_set_phone(LAB_NO_PHONE);
+    lab_set_phone(LAB_PHONE_READY);
+    tap(8);
+    assert(lab_volume() == 5);
+    tap(5);
     lab_set_phone(LAB_PHONE_WAITING);
     assert(lab_tap(536, 46) == LAB_NONE);
-    tap(9);
-    assert(control(9).selected == 1 && draw() == dark);
+    tap(10);
+    assert(control(10).selected == 1 && draw() == dark);
     lab_set_phone(LAB_PHONE_RETRY);
     assert(lab_tap(536, 46) == LAB_RESUME_PHONE);
     lab_set_phone(LAB_NO_PHONE);
+    assert(strcmp(control(4).label, "Baisser le volume de démo") == 0);
     assert(lab_tap(536, 46) == LAB_NONE && control(8).selected == 1);
     tap(9);
 
@@ -116,6 +128,13 @@ int main(void)
     for (int i = 0; i < 12; i++)
         tap(4);
     assert(lab_volume() == 0);
+    lab_set_phone(LAB_PHONE_READY);
+    tap(8);
+    assert(lab_volume() == 1);
+    tap(8);
+    tap(5);
+    assert(lab_volume() == 1);
+    lab_set_phone(LAB_NO_PHONE);
 
     tap(3);
     assert(control(3).selected == 1 && control(7).selected == 1 && lab_night());
@@ -151,6 +170,11 @@ int main(void)
     assert(control(4).selected == 1 && control(5).selected == 0);
     assert(strcmp(control(7).label, "Lire la vidéo") == 0);
     assert(lab_tap(120, 300) == LAB_PLAY_AVI);
+    lab_set_phone(LAB_PHONE_READY);
+    assert(strcmp(control(8).label, "Lire la vidéo") == 0);
+    assert(lab_tap(120, 300) == LAB_PLAY_AVI && lab_tap(702, 195) == LAB_NONE);
+    assert(lab_volume() == 6);
+    lab_set_phone(LAB_NO_PHONE);
     lab_set_player(LAB_USB_MISSING);
     draw();
     tap(5);

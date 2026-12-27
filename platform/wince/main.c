@@ -206,7 +206,7 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
                         message == WM_LBUTTONUP ? AA_TOUCH_UP : AA_TOUCH_MOVE;
             if (projection_touch(touch, x, y) || message != WM_LBUTTONDOWN)
                 return 0;
-            int night = lab_night();
+            int night = lab_night(), volume = lab_volume();
 #endif
 #ifdef LAB_GPS
             int previous = lab_showing_gps();
@@ -215,6 +215,8 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
 #ifdef LAB_PROJECTION
             if (lab_night() != night)
                 projection_night(lab_night());
+            if (lab_volume() != volume)
+                projection_volume();
             if (action == LAB_RESUME_PHONE)
                 projection_resume();
 #endif

@@ -44,6 +44,7 @@ _Static_assert(sizeof(WAVEHDR) == 32, "CE wave header layout");
 
 #define IMPORT __declspec(dllimport)
 IMPORT unsigned waveOutOpen(HWAVEOUT *, unsigned, const WAVEFORMATEX *, DWORD_PTR, DWORD_PTR, DWORD);
+IMPORT unsigned waveOutSetVolume(HWAVEOUT, DWORD);
 IMPORT unsigned waveOutPrepareHeader(HWAVEOUT, WAVEHDR *, unsigned);
 IMPORT unsigned waveOutWrite(HWAVEOUT, WAVEHDR *, unsigned);
 IMPORT unsigned waveOutUnprepareHeader(HWAVEOUT, WAVEHDR *, unsigned);

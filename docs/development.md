@@ -12,7 +12,7 @@ make test
 
 Look for `PASS: all 16,777,216 YUV colours and flat I420 blocks`, then `OK` in the Python report and a successful Make exit. The [colour test](../tests/rgb565.c) compares the [projection converter](../projection/rgb565.c) with a direct BT.601 calculation, including inputs beyond the nominal video range. It needs no H.264 decoder. The temporary eMMC test skips itself if sfdisk or mtools are missing. No car firmware is needed.
 
-[app/lab.c](../app/lab.c) owns the dashboard state, hit testing and rendering. The [web](../platform/web) and [CE](../platform/wince/main.c) adapters present the same RGB565 pixels. The browser also exposes the actions to keyboards and assistive software. Stations and volume are simulated. The CE adapter can launch an optional video player.
+[app/lab.c](../app/lab.c) owns the dashboard state, hit testing and rendering. The [web](../platform/web) and [CE](../platform/wince/main.c) adapters present the same RGB565 pixels. The browser also exposes the actions to keyboards and assistive software. Stations are simulated. The [CE projection demo](projection.md#use-the-controls) connects the volume buttons to phone audio. The standalone dashboard simulates volume and can launch an optional video player on CE.
 
 ## Check the web build
 

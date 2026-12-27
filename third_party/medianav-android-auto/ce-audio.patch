@@ -1,6 +1,12 @@
 --- a/platform/windows/audio.c
 +++ b/platform/windows/audio.c
-@@ -85,6 +85,9 @@
+@@ -83,8 +83,15 @@
++#ifdef LAB_PROJECTION
++void audio_handle(int i, HWAVEOUT stream);
++#endif
++
+ void plat_audio(int ch, const uint8_t *pcm, size_t len)
+ {
      int i = ch - AA_CH_MEDIA;
      size_t k;
      if (i < 0 || i > 2) return;
@@ -10,7 +16,7 @@
      if (!out[i].rec_tried) {
          out[i].rec_tried = 1;
          out[i].rec = record_open(rec_name[i]);
-@@ -92,6 +95,16 @@
+@@ -92,6 +99,19 @@
      if (out[i].rec) fwrite(pcm, 1, len, out[i].rec);
      if (!out[i].h && !out[i].failed) {
          WAVEFORMATEX f = { 0 };
@@ -22,26 +28,33 @@
 +                plat_log("48 kHz media open failed before channel %d, microphone timing may be affected", ch);
 +                out[0].h = NULL;  /* real media playback can retry */
 +            }
++#ifdef LAB_PROJECTION
++            if (out[0].h) audio_handle(0, out[0].h);
++#endif
 +        }
 +#endif
          f.wFormatTag = WAVE_FORMAT_PCM;
          f.nChannels = i == 0 ? 2 : 1;
          f.nSamplesPerSec = i == 0 ? 48000 : 16000;
-@@ -102,9 +115,11 @@
+@@ -102,9 +122,14 @@
              plat_log("cannot open audio output for channel %d", ch);
              out[i].failed = 1;
              out[i].h = NULL;
 -        } else audio_playing = 1;
-+        }
-     }
+-    }
 -    if (!out[i].h || !len) return;
++        }
++#ifdef LAB_PROJECTION
++        if (out[i].h) audio_handle(i, out[i].h);
++#endif
++    }
 +    if (!out[i].h) return;
 +    audio_playing = 1;
 +    if (!len) return;
      refill(ch, i);
      for (; len; pcm += k, len -= k) {
          k = len < OUT_BYTES ? len : OUT_BYTES;
-@@ -211,3 +226,33 @@
+@@ -211,3 +236,37 @@
      mic_ev = CreateEvent(NULL, FALSE, FALSE, NULL);
      CloseHandle(CreateThread(NULL, 0, mic_thread, NULL, 0, NULL));
  }
@@ -63,8 +76,12 @@
 +                if (h->dwFlags & WHDR_PREPARED)
 +                    error = waveOutUnprepareHeader(device, h, sizeof *h);
 +            }
-+            if (!error) error = waveOutClose(device);
-+            if (!error) out[i].h = NULL;
++            if (!error) {
++                audio_handle(i, NULL);
++                error = waveOutClose(device);
++                if (!error) out[i].h = NULL;
++                else audio_handle(i, device);
++            }
 +        }
 +        if (error) {
 +            plat_log("audio cleanup failed on channel %d: %u", i + AA_CH_MEDIA, error);
