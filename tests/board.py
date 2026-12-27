@@ -573,9 +573,9 @@ def main(executable):
     with tempfile.TemporaryDirectory(prefix="medianav-board-", dir="build") as tmp:
         directory = Path(tmp).resolve()
         kernel = directory / "guest.bin"
-        base = [str(Path(executable).resolve()), "-M", "medianav", "-kernel", str(kernel),
-                "-display", "none"]
-        command = base + ["-icount", "shift=3,sleep=off"]
+        # The synthetic guest polls MMIO between interrupts. Advance 128 ns per instruction.
+        command = [str(Path(executable).resolve()), "-M", "medianav", "-kernel", str(kernel),
+                   "-display", "none", "-icount", "shift=7,sleep=off"]
         disk = directory / "synthetic.img"
         with disk.open("wb") as image:
             image.truncate(4 << 30)  # sparse
@@ -595,9 +595,7 @@ def main(executable):
         for gps in (False, True):
             kernel.write_bytes(guest(gps=gps))
             machine = ["-M", "gps-sim=on"] if gps else []
-            # Move through two seconds of UART polling at 128 ns per instruction.
-            run_guest(base + machine + ["-icount", "shift=7,sleep=off", "-audio", "none"],
-                      directory, MARKER)
+            run_guest(command + machine + ["-audio", "none"], directory, MARKER)
         with disk.open("rb") as image:
             image.seek(SECTOR * 512)
             if image.read(512) != ORIGINAL:
