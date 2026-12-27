@@ -122,7 +122,7 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False, gps=None):
     elif buffered:
         # Downsample 48 kHz to an 8 kHz sink, then switch to native 8 kHz.
         # Both descriptors fit the empty host ring, but the second spans 128 ms.
-        for action in ("downsample", "play", "pause", "disable", "repoint"):
+        for action in ("downsample", "play", "pause", "disable", "repoint", "restart"):
             report(f"TX {action}\n".encode())
             cfg = 0xF41D34F0 if action == "downsample" else 0xF42C74F0
             load(t0, 0xA0200000)
@@ -136,6 +136,12 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False, gps=None):
             load(t0, 0xB0A02000)
             for offset, value in ((0, 3), (4, 3), (8, cfg), (0x10, 1)):
                 store(offset, value)
+            if action == "restart":
+                # Disable and immediately replay the descriptor at 8 kHz.
+                load(t0, 0xB4002200)
+                store(0, 8)
+                store(0, 9)
+                store(0x0C, 1)
             frames(2)  # 33 ms into the transfer
             if action == "pause":
                 load(t0, 0xB0A02000)
@@ -152,8 +158,11 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False, gps=None):
                     store(0, 8)
                 else:
                     store(4, 0x200040)
-            for ticks, expected in ((3, action == "downsample"), (5, not cancelled)):
-                frames(ticks)  # 83 ms, then 167 ms of active time
+            checks = ((3, action == "downsample"), (5, not cancelled))
+            if action == "restart":
+                checks = ((9, False), (6, True))  # 183 and 283 ms for two 128 ms blocks.
+            for ticks, expected in checks:
+                frames(ticks)
                 load(t0, 0xB4002200)
                 check(0x10, expected)
             store(0, 8)
@@ -406,6 +415,27 @@ def guest(unsupported=None, *, mic_tone=False, buffered=False, gps=None):
         load(t0, 0xB4002200)
         check(0x10, 0)
 
+        # Restart at the same rate before the mixer drains the final 126 frames.
+        load(t0, 0xA0200000)
+        store(4, 504)
+        store(0x40, 0xBF251904)
+        load(t0, 0xB4002200)
+        for descriptor in (0x200000, 0x200040):
+            store(4, descriptor)
+            store(0, 9)
+            store(0x0C, 1)
+            if descriptor == 0x200000:
+                store(0, 8)
+        wait_bit(0x10)
+        store(0, 8)
+        store(0x10, 0)
+        frames(3)
+        load(t0, 0xB4002200)
+        check(0x10, 0)
+        load(t0, 0xA0200000)
+        check(0, 0xBF251904)  # Only the replacement can complete.
+        check(0x40, 0x3F251904)
+
         # PSC0 carries 8 kHz in two slots. Each 2048-byte transfer takes 64 ms.
         load(t0, 0xB0A00000)
         for offset, value in ((0, 3), (4, 3), (8, 0xF42C60F0), (0x10, 0x11)):
@@ -520,8 +550,10 @@ def check_capture(directory):
     with wave.open(str(directory / "sound.wav"), "rb") as wav:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (48000, 2, 2):
             raise RuntimeError("Expected 48 kHz stereo S16LE output")
-        if wav.readframes(wav.getnframes()) != expected_pcm + expected_pcm[256:]:
-            raise RuntimeError(f"Incorrect PCM from chained DMA descriptors ({wav.getnframes()} frames)")
+        chained = expected_pcm + expected_pcm[256:]
+        restarted = expected_pcm[:504] + expected_pcm[256:]
+        if wav.readframes(wav.getnframes()) != chained + restarted:
+            raise RuntimeError(f"Incorrect PCM from chained or restarted DMA descriptors ({wav.getnframes()} frames)")
 
     header = f"P6\n{WIDTH} {HEIGHT}\n255\n".encode()
     image = (directory / "screen.ppm").read_bytes()

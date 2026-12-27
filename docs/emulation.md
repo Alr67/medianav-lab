@@ -178,7 +178,9 @@ The port can overrun when an application closes it while the source keeps transm
 
 ### Audio clocks and capture
 
-The [Linux Alchemy controller definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_psc.h) and [descriptor definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_dbdma.h) help identify the registers. The primary controller (PSC2, wave device 0) recognizes the settings observed for 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000 Hz. QEMU resamples playback to 48 kHz. Stopping a channel can leave one local PCM copy to drain. Closing and reopening immediately can cut the queued tail.
+The [Linux Alchemy controller definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_psc.h) and [descriptor definitions](https://github.com/torvalds/linux/blob/master/arch/mips/include/asm/mach-au1x00/au1xxx_dbdma.h) help identify the registers. The primary controller (PSC2, wave device 0) recognizes the settings observed for 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000 Hz. QEMU resamples playback to 48 kHz.
+
+When CE disables an active playback channel, QEMU can finish the local copy of one PCM block, up to 4,096 bytes. An immediate restart at the same rate plays those remaining samples before the new block. The cancelled descriptor stays untouched and raises no interrupt. A rate change discards any remaining local copy. This models the end of short announcements in the lab. How much buffered sound the physical unit would play is unknown.
 
 The second controller (PSC0, wave device 1) uses a separate 8 kHz clock. CE sends the same mono sample to both slots and records the average of the two inputs. The runner discards this output. Only the tests request a temporary raw PCM file through a QEMU file chardev named `psc0-tx`. Neither controller takes input from the host microphone.
 

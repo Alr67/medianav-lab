@@ -53,9 +53,10 @@ struct MediaNavDma {
     AudioBackend *backend;
     SWVoiceOut *voice;
     unsigned tx_rate, voice_rate, channel;
-    int64_t play_end;
+    int64_t play_end, tail_end;
     uint32_t next, offset, length;
-    uint8_t pcm[4096];
+    uint8_t pcm[4096], tail[4096];
+    uint32_t tail_left;
 
     QEMUTimer *capture;
     int64_t rx_end;
@@ -253,11 +254,32 @@ void medianav_dma_psc0(MediaNavDma *s, bool rx, bool run)
 
 static void start_voice(void *opaque);
 
+static int64_t playback_ns(MediaNavDma *s, unsigned bytes)
+{
+    return (int64_t)bytes * NANOSECONDS_PER_SECOND / (4 * s->voice_rate);
+}
+
 static void play(void *opaque, int available)
 {
     MediaNavDma *s = opaque;
-    if (s->tx_rate != s->voice_rate &&
-        (s->tx_rate || !s->length || (s->chan[s->channel][0] & 1))) {
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (s->tail_left) {
+        if (available < 4) {
+            return;
+        }
+        size_t count = MIN((unsigned)available & ~3U, s->tail_left);
+        size_t wrote = audio_be_write(s->backend, s->voice,
+                                      s->tail + sizeof(s->tail) - s->tail_left, count);
+        if (wrote) {
+            s->tail_end = MAX(now, s->tail_end) + playback_ns(s, wrote);
+        }
+        s->tail_left -= wrote;
+        if (s->tail_left) {
+            return;
+        }
+        available -= wrote;
+    }
+    if (s->tx_rate != s->voice_rate) {
         /* QEMU can reserve up to one output frame of input at an 8 kHz sink. */
         int reserve = 4 * DIV_ROUND_UP(s->voice_rate, 8000);
         if (available >= audio_be_get_buffer_size_out(s->backend, s->voice) - reserve) {
@@ -272,23 +294,19 @@ static void play(void *opaque, int available)
     if (!s->length) {
         return;
     }
-    bool enabled = s->chan[s->channel][0] & 1;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     if (s->offset < s->length && available >= 4) {
         size_t count = MIN((unsigned)available, s->length - s->offset);
         size_t wrote = audio_be_write(s->backend, s->voice, s->pcm + s->offset, count & ~3U);
-        if (!s->offset && wrote && enabled) {
-            s->play_end = MAX(now, s->play_end) +
-                          (int64_t)s->length * NANOSECONDS_PER_SECOND / (4 * s->voice_rate);
+        if (!s->offset && wrote) {
+            s->play_end = MAX(now, MAX(s->tail_end, s->play_end)) + playback_ns(s, s->length);
+            s->tail_end = 0;
         }
         s->offset += wrote;
     }
     /* SDL drains in host time. Keep at most two mixer ticks of lead in guest time. */
-    if (s->offset == s->length && (!enabled || now + 20 * SCALE_MS >= s->play_end)) {
+    if (s->offset == s->length && now + 20 * SCALE_MS >= s->play_end) {
         s->length = 0;
-        if (enabled) {
-            complete(s, s->channel, s->next);
-        }
+        complete(s, s->channel, s->next);
     }
 }
 
@@ -324,8 +342,9 @@ static void start_voice(void *opaque)
 void medianav_dma_tx(MediaNavDma *s, unsigned rate)
 {
     /* A cancelled tail can drain only at its original rate. */
-    if (rate && rate != s->voice_rate && s->length && !(s->chan[s->channel][0] & 1)) {
-        s->length = 0;
+    if (rate && rate != s->voice_rate) {
+        s->tail_left = 0;
+        s->tail_end = 0;
     }
     /* While paused, keep the remaining time on the current descriptor. */
     if (!rate && s->tx_rate) {
@@ -392,9 +411,8 @@ static bool dma_request(MediaNavDma *s, unsigned channel, bool chained)
         return true;
     }
     if (cmd == TO_PSC2 && dest == PSC2_DATA) {
-        /* A new transmitter can replace the tail of a cancelled channel. */
-        if ((s->length && (s->chan[s->channel][0] & 1)) ||
-            (length & 3) || length > sizeof(s->pcm) || source > s->ram_size - length) {
+        if (s->length || (length & 3) || length > sizeof(s->pcm) ||
+            source > s->ram_size - length) {
             return false;
         }
         memcpy(s->pcm, s->ram + source, length);
@@ -478,15 +496,24 @@ bool medianav_dma_write(MediaNavDma *s, uint64_t addr, uint32_t value)
         uint32_t *ch = s->chan[n];
         switch (addr & 255) {
         case 0: case 4: case 8:
-            /* A disabled channel can drain the local PCM copy without touching RAM. */
-            if (n == s->channel && ((addr & 255) == 4 ||
-                ((addr & 255) == 0 && (value & 1) && !(ch[0] & 1)))) {
-                s->length = 0;
-            }
             ch[(addr & 255) / 4] = value;
             if (!(ch[0] & 1) || (addr & 255) == 4) {
                 s->cursor[n] = ch[1];
                 if (n == s->channel) {
+                    /* Detach one final PCM copy from its cancelled descriptor. */
+                    if ((addr & 255) == 0 && s->tx_rate && s->tx_rate == s->voice_rate &&
+                        !s->tail_left && s->length) {
+                        s->tail_left = s->length - s->offset;
+                        /* The clock already includes the part handed to the mixer. */
+                        if (s->offset) {
+                            s->tail_end = s->play_end - playback_ns(s, s->tail_left);
+                        } else {
+                            s->tail_end = MAX(s->tail_end, s->play_end);
+                        }
+                        memcpy(s->tail + sizeof(s->tail) - s->tail_left,
+                               s->pcm + s->offset, s->tail_left);
+                    }
+                    s->length = 0;
                     s->play_end = 0;
                 }
                 if (n == s->rx_channel) {
