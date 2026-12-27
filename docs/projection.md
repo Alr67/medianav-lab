@@ -32,7 +32,7 @@ With existing checkouts, set `BEARSSL`, `H264BSD`, `AA`, `RETRO` and `WINCE_SDK`
 Start at low speaker volume. Wait for **Téléphone simulé**. The first boot includes a pause while CE prepares the USB driver.
 
 1. Choose **Voir le poste → Accueil → Navigation**. The phone sends a sample right turn in 300 metres. Choose **Retour au test**, then **Tester le son et le micro**. The phone sends a half-second beep and checks the simulated microphone signal coming back from CE. Look for **Test terminé**. Use **Refaire le test** to repeat it.
-2. Choose **Voir le poste → Radio → FM 103,2**. Under **Audio téléphone**, change the volume with **−** and **+**. Use **Couper** to mute or **Rétablir** to restore the previous level.
+2. Choose **Voir le poste → Radio → Rivage FM 103,2**. Under **Audio téléphone**, change the volume with **−** and **+**. Use **Couper** to mute or **Rétablir** to restore the previous level.
 3. Open **Médias**. Tap **Précédent**, **Lecture / pause** and **Suivant**. The simulated phone sends back a short low, medium or high tone. Watch **Dernier état reçu** change from **Arrêt** to **En lecture**, **En pause** and **En lecture**. Return to **Radio** and tap **Reprendre** in the top bar.
 4. Choose **Simuler la coupure**. The simulator removes and reconnects the phone on the same port. Look for **De retour !**.
 5. Choose **Terminer la session**. The phone stays plugged in. The dashboard shows **Session finie** and keeps **FM 103,2** selected. Tap **Relancer** to start a new session from the dashboard. You can repeat either test as often as you like.
@@ -44,7 +44,7 @@ Start at low speaker volume. Wait for **Téléphone simulé**. The first boot in
 
 **Navigation** appears only if the phone requests the [navigation key](https://github.com/prototux/AARE/blob/9a82bb056faf87413f98d423982bdc592669ccd6/aap/src/main/proto/aap_protobuf/service/media/sink/message/KeyCode.proto#L277). The dashboard sends a press and release, then asks the phone to resume video. The phone chooses what to show. The demo sends one static H.264 picture. It uses no maps, GPS or route calculation. **Reprendre** in the top bar resumes projection without a navigation request.
 
-![The lab radio with FM 103,2 selected, phone volume at 6, Couper and Reprendre](projection-radio.png)
+![The lab radio with Rivage FM 103,2 selected, phone volume at 6, Couper and Reprendre](projection-radio.png)
 
 The phone starts at **6/10**, about 4 dB below full output on the tested CE image. **0** is silent. The level applies to media, speech and alerts, including sound already queued in CE. It survives the simulated cable interruption and resets when the demo exits. It leaves the microphone and the PC's master volume alone. Even with **Couper** enabled, the phone can receive the simulated microphone signal. **Test terminé** confirms that exchange. It cannot tell whether you heard the beep.
 
@@ -54,7 +54,7 @@ The phone decides which media buttons are available. Each tap sends one press an
 
 **Dernier état reçu** shows the last playback state sent by the phone. Tapping a button alone never changes it. If the phone stops reporting, that state may go stale. **État non communiqué** means the lab has no usable report for this connection. The phone can report playback even if it requests no buttons.
 
-Changing screens leaves the phone audio playing. Unplugging or ending the session discards queued phone audio. The lab radio simulates presets and produces no FM sound.
+Changing screens leaves the phone audio playing. Unplugging or ending the session discards queued phone audio. The [lab radio](radio.md) simulates presets and RDS information and produces no FM sound.
 
 The guest borrows the emulated EHCI controller. **Use these binaries only inside the disposable emulator.** The harness supplies its own application and test driver on a temporary eMMC. It provides no vehicle installation path.
 
@@ -73,7 +73,7 @@ Open **Accueil** for a short hint. The top bar keeps the same status and action 
 | **Clé USB** | Remove the stick to free the port. Windows CE keeps control while the stick is mounted. |
 | **Indisponible** | Quit and restart the lab. Check the guest log if this persists. |
 
-![Day mode after an interrupted connection, with Relancer available above FM 103,2 and volume 5 retained](projection-interrupted.png)
+![An earlier day-mode build after a connection loss with Relancer, FM 103,2 and volume 5](projection-interrupted.png)
 
 ## How reconnection works
 

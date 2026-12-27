@@ -23,3 +23,9 @@ const LabControl *web_control(int index)
 {
     return lab_control(index, &control) ? &control : (const LabControl *)0;
 }
+
+const char *web_rt(void)
+{
+    const RadioStation *station = lab_radio();
+    return station ? station->text : 0;
+}

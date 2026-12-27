@@ -26,8 +26,6 @@ static const Palette day = {
 
 static const char *const pages[] = {"Accueil", "Radio", "Médias", "Affichage"};
 static const enum Icon nav_icons[] = {HOUSE, RECEIVER, PLAYER, SUN};
-static const char *const frequencies[] = {"88,4", "94,7", "103,2"};
-static const char *const presets[] = {"FM 88,4", "FM 94,7", "FM 103,2"};
 
 enum PhoneIndicator { IDLE, BUSY, ONLINE, WARNING };
 static const struct PhoneStatus {
@@ -56,7 +54,8 @@ static struct {
     enum LabPlayback playback;
     enum LabGps gps;
     LabPosition position;
-    int volume, unmuted, preset, playing, daylight, mkv;
+    Radio radio;
+    int volume, unmuted, playing, daylight, mkv;
 } state;
 static const Palette *p;
 
@@ -64,7 +63,7 @@ void lab_reset(void)
 {
     state.page = HOME;
     state.volume = state.unmuted = 6;
-    state.preset = 0;
+    radio_reset(&state.radio);
     state.playing = 0;
     state.daylight = 0;
     state.player = LAB_SIMULATED;
@@ -76,6 +75,18 @@ void lab_reset(void)
 void lab_set_player(enum LabPlayer player)
 {
     state.player = player;
+}
+
+void lab_set_radio(const RadioStation *station)
+{
+    radio_observe(&state.radio, station);
+}
+
+const RadioStation *lab_radio(void)
+{
+    if (state.page != RADIO)
+        return 0;
+    return radio_current(&state.radio);
 }
 
 void lab_set_phone(enum LabPhone phone, unsigned phone_keys, enum LabPlayback playback)
@@ -180,10 +191,10 @@ int lab_control(int index, LabControl *control)
             *control = (LabControl){{46, 276, 175, 63}, "Retour", -1};
             break;
         case RADIO:
-            if (action >= 3)
+            if (state.radio.preset < 0 || action >= RADIO_PRESETS)
                 return 0;
-            *control = (LabControl){{46 + action * 145, 276, 135, 63}, presets[action],
-                                    action == state.preset};
+            *control = (LabControl){{46 + action * 145, 276, 135, 63}, state.radio.presets[action].label,
+                                    action == state.radio.preset};
             break;
         case MEDIA:
             if (state.connected) {
@@ -250,7 +261,7 @@ enum LabAction lab_tap(int x, int y)
         } else if (state.page == POSITION)
             state.page = HOME;
         else if (state.page == RADIO)
-            state.preset = action - first_page_action();
+            radio_select(&state.radio, action - first_page_action());
         else if (state.page == MEDIA && state.connected)
             return LAB_PREVIOUS + media_slot(action - first_page_action());
         else if (state.page == MEDIA)
@@ -436,6 +447,15 @@ static void action_button(int index, LabControl control)
     Color ink = highlighted ? p->on_accent : p->ink;
 
     round_fill(r, 11, highlighted ? p->accent : p->raised);
+    if (state.page == RADIO) {
+        const RadioStation *station = state.radio.presets[index - first_page_action()].station;
+        char frequency[RADIO_LABEL];
+        radio_frequency(frequency, station->khz);
+        text(r.x + 14, r.y + 26, BUTTON, station->ps[0] ? station->ps : frequency, ink);
+        text(r.x + 14, r.y + 48, CAPTION, station->ps[0] ? frequency : "SANS RDS",
+             highlighted ? p->on_accent : p->low);
+        return;
+    }
     text(r.x + 16, r.y + 38, BUTTON, control.label, ink);
     if (state.page == HOME || state.page == MEDIA)
         icon(state.page == HOME ? RIGHT : state.playing ? PAUSE : PLAYER,
@@ -498,6 +518,38 @@ static void position_panel(void)
     text(351, 249, BODY, number(altitude + 11, fix.altitude), p->ink);
 }
 
+static void radio_panel(void)
+{
+    const RadioStation *station = lab_radio();
+    int named = station->ps[0] != 0;
+    int rds = named || station->text[0];
+    char frequency[RADIO_LABEL];
+    text(46, 128, CAPTION, state.radio.preset < 0 ? "TUNER FM / LECTURE SEULE" : "RADIO FM / DÉMO", p->accent);
+    if (!station->khz) {
+        text(46, 192, TITLE, "FM indisponible", p->ink);
+        text(46, 229, BODY, "En attente des données du poste.", p->low);
+        return;
+    }
+    radio_frequency(frequency, station->khz);
+    if (rds) {
+        round_fill((LabRect){405, 109, 70, 30}, 12, p->tint);
+        text(426, 129, CAPTION, "RDS", p->accent);
+    }
+    if (named) {
+        text(45, 184, text_width(DISPLAY, station->ps) > 280 ? TITLE : DISPLAY, station->ps, p->ink);
+        text(475 - text_width(TITLE, frequency), 183, TITLE, frequency, p->low);
+    } else {
+        text(45, 184, DISPLAY, frequency, p->ink);
+    }
+    if (station->text[0]) {
+        const char *line = station->text;
+        for (int y = 215; *line && y < (state.radio.preset < 0 ? 350 : 270); y += 22)
+            line = text_line(47, y, 427, BODY, line, p->low);
+    } else {
+        text(47, 215, BODY, named ? "Aucun texte diffusé." : "Nom de station indisponible.", p->low);
+    }
+}
+
 static void primary(void)
 {
     LabControl control;
@@ -517,12 +569,7 @@ static void primary(void)
         position_panel();
         break;
     case RADIO:
-        text(46, 128, CAPTION, "STATIONS MÉMORISÉES", p->accent);
-        text(46, 192, DISPLAY, frequencies[state.preset], p->ink);
-        text(state.preset == 2 ? 185 : 158, 191, TITLE, "FM", p->accent);
-        text(47, 229, BODY, "Choisissez une station simulée.", p->low);
-        round_fill((LabRect){408, 155, 62, 62}, 16, p->tint);
-        icon(RECEIVER, 439, 186, p->accent);
+        radio_panel();
         break;
     case MEDIA:
         if (state.connected) {

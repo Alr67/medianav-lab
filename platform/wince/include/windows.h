@@ -83,7 +83,11 @@ _Static_assert(sizeof(HANDLE) == 4 && sizeof(DWORD) == 4 && sizeof(WCHAR) == 2,
 
 #define DLL_PROCESS_DETACH 0
 #define DLL_PROCESS_ATTACH 1
+#define PAGE_READONLY 0x02
 #define PAGE_READWRITE 0x04
+#define FILE_MAP_READ 0x04
+#define FILE_MAP_WRITE 0x02
+#define ERROR_ALREADY_EXISTS 183
 #define PAGE_NOCACHE 0x200
 #define ERROR_INVALID_PARAMETER 87
 #define ERROR_TIMEOUT 1460
@@ -100,6 +104,9 @@ IMPORT void EnterCriticalSection(CRITICAL_SECTION *);
 IMPORT void LeaveCriticalSection(CRITICAL_SECTION *);
 IMPORT void SetLastError(DWORD);
 IMPORT DWORD GetLastError(void);
+IMPORT HANDLE CreateFileMappingW(HANDLE, void *, DWORD, DWORD, DWORD, LPCTSTR);
+IMPORT void *MapViewOfFile(HANDLE, DWORD, DWORD, DWORD, DWORD);
+IMPORT BOOL UnmapViewOfFile(const void *);
 IMPORT HANDLE RegisterDevice(LPCTSTR, DWORD, LPCTSTR, DWORD);
 IMPORT BOOL DeregisterDevice(HANDLE);
 IMPORT HANDLE CreateFileW(LPCTSTR, DWORD, DWORD, void *, DWORD, DWORD, HANDLE);

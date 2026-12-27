@@ -12,18 +12,19 @@ H264BSD ?= build/h264bsd
 MINMEA ?= build/minmea
 QEMU ?= build/qemu/qemu-system-mipsel
 
-APP := app/lab.c app/raster.c
-HEADERS := app/lab.h app/raster.h third_party/font/glyphs.inc
-CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp
-EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing_gps web_gps web_pixels web_control
+APP := app/lab.c app/raster.c radio/radio.c
+HEADERS := app/lab.h app/raster.h radio/radio.h third_party/font/glyphs.inc
+CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp -Iradio
+EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing_gps web_gps web_pixels web_control web_rt
 
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl \
         wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo test-aare \
-        demo-aare-app
-test: build/ui-test build/rgb565-test
+        demo-aare-app wince-radio test-radio
+test: build/ui-test build/rgb565-test build/radio-test
 	./build/ui-test
+	./build/radio-test
 	./build/rgb565-test
 	$(PYTHON) -B -m unittest discover -s rom -v
 
@@ -32,6 +33,10 @@ build build/web:
 
 build/ui-test: $(APP) $(HEADERS) tests/ui.c | build
 	$(CC) $(CFLAGS_LAB) $(APP) tests/ui.c -o $@
+
+MICOM_RADIO := radio/micom.c radio/micom.h radio/radio.h
+build/radio-test: $(MICOM_RADIO) radio/radio.c tests/radio.c | build
+	$(CC) $(CFLAGS_LAB) $(filter %.c,$^) -o $@
 
 build/rgb565-test: projection/rgb565.c projection/rgb565.h tests/rgb565.c | build
 	$(CC) $(CFLAGS_LAB) -Iprojection $(filter %.c,$^) -o $@
@@ -55,6 +60,7 @@ test-web: web
 
 wince: build/medianav.exe
 wince-gps: build/medianav-gps.exe
+wince-radio: build/medianav-radio.exe
 
 build/libcoredll.a: $(WINCE_SDK)/defs/coredll.def
 build/libwave.a: tests/wave.def
@@ -66,7 +72,7 @@ build/libcoredll.a build/libwave.a build/libdriver.a: | build
 CE_TARGET := -target mipsel-pc-wince6.0-gnu -march=mips2 -ffreestanding -fno-builtin -nostdlib
 CE_CC = "$(RETRO)/bin/clang" $(CE_TARGET) $(CFLAGS_LAB) -Iplatform/wince/include -fuse-ld=lld
 
-NMEA := gps/stream.c gps/stream.h app/lab.h $(MINMEA)/minmea.c $(MINMEA)/minmea.h
+NMEA := gps/stream.c gps/stream.h app/lab.h radio/radio.h $(MINMEA)/minmea.c $(MINMEA)/minmea.h
 GPS := $(NMEA) platform/wince/gps.c platform/wince/gps.h $(wildcard platform/wince/include/*.h) build/libdriver.a
 
 build/nmea-test: $(NMEA) tests/nmea.c Makefile | build
@@ -81,7 +87,12 @@ build/medianav-gps.exe: CFLAGS_LAB += -DLAB_GPS
 build/gps-check.exe build/medianav-gps.exe: CFLAGS_LAB += -Igps -I$(MINMEA) -Iplatform/wince -ffunction-sections -fdata-sections
 build/gps-check.exe build/medianav-gps.exe: CE_LDFLAGS += -Wl,--gc-sections
 
-build/medianav.exe build/medianav-gps.exe: $(APP) $(HEADERS) platform/wince/main.c
+build/medianav.exe build/medianav-gps.exe build/medianav-radio.exe: $(APP) $(HEADERS) platform/wince/main.c build/libdriver.a
+build/medianav-radio.exe build/radio-check.exe: $(MICOM_RADIO) platform/wince/micom_radio.c platform/wince/micom_radio.h \
+                                             platform/wince/include/windows.h platform/wince/include/string.h build/libdriver.a
+build/medianav-radio.exe: CFLAGS_LAB += -DLAB_MICOM_RADIO
+build/radio-check.exe: tests/radio_wince.c
+build/radio-check.exe: CFLAGS_LAB += -Iplatform/wince
 build/storage-check.exe: tests/storage_wince.c
 build/audio-check.exe: tests/audio_wince.c platform/wince/include/windows.h build/libwave.a
 build/duplex-check.exe: tests/duplex_wince.c platform/wince/include/windows.h build/libwave.a
@@ -149,8 +160,8 @@ build/projection.exe: CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -Ibuil
                                    -I$(BEARSSL)/inc -I$(H264BSD)/src -fno-strict-aliasing -ffunction-sections -fdata-sections
 build/projection.exe: CE_LDFLAGS += -Wl,--gc-sections
 
-build/medianav.exe build/medianav-gps.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
-build/duplex-check.exe build/aausb-check.exe build/gps-check.exe build/projection.exe: build/libcoredll.a Makefile
+build/medianav.exe build/medianav-gps.exe build/medianav-radio.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
+build/duplex-check.exe build/aausb-check.exe build/gps-check.exe build/projection.exe build/radio-check.exe: build/libcoredll.a Makefile
 	$(CE_CC) $(filter %.c %.o %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp $(CE_LDFLAGS) -o $@
 
 test-wince: wince web
@@ -263,6 +274,9 @@ test-audio: build/audio-check.exe
 test-mic: build/mic-check.exe
 test-duplex: build/duplex-check.exe
 test-gps: build/gps-check.exe
+test-radio: build/radio-check.exe wince-radio
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/radio_ui.py "$(QEMU)" "$(IMAGE)"
 
 test-storage test-audio test-mic test-duplex test-gps:
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }

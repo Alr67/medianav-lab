@@ -2,6 +2,11 @@
 #include <stddef.h>
 
 #include "lab.h"
+#ifdef LAB_MICOM_RADIO
+#include "micom_radio.h"
+#include <string.h>
+enum { RADIO_TIMER = 4 };
+#endif
 #ifdef LAB_PROJECTION
 #include "projection_wince.h"
 enum { PROJECTION_TIMER = 3 };
@@ -99,6 +104,23 @@ enum {
 static const wchar_t player[] = L"\\Storage Card\\System\\SnurkPlayer.exe";
 static Handle window, memory_dc, child;
 static unsigned short *pixels;
+
+#ifdef LAB_MICOM_RADIO
+static int poll_radio(void)
+{
+    const RadioStation *last = lab_radio();
+    if (!last)
+        return 0;
+    RadioStation station = {0};
+    if (micom_radio_read(&station) == MICOM_RETRY)
+        return 0;
+    if (station.khz == last->khz && !memcmp(station.ps, last->ps, sizeof station.ps) &&
+        !memcmp(station.text, last->text, sizeof station.text))
+        return 0;
+    lab_set_radio(&station);
+    return 1;
+}
+#endif
 
 #ifdef LAB_GPS
 IMPORT unsigned GetTickCount(void);
@@ -212,6 +234,9 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
             int previous = lab_showing_gps();
 #endif
             enum LabAction action = lab_tap(x, y);
+#ifdef LAB_MICOM_RADIO
+            poll_radio();
+#endif
 #ifdef LAB_PROJECTION
             if (lab_night() != night)
                 projection_night(lab_night());
@@ -238,6 +263,16 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         return 0;
     }
     case WM_TIMER:
+#ifdef LAB_MICOM_RADIO
+        if (wparam == RADIO_TIMER && poll_radio()) {
+#ifdef LAB_PROJECTION
+            if (projection_draw(pixels))
+                return 0;
+#endif
+            lab_draw(pixels);
+            InvalidateRect(hwnd, NULL, 0);
+        }
+#endif
 #ifdef LAB_PROJECTION
         if (wparam == PROJECTION_TIMER)
             projection_tick();
@@ -271,6 +306,9 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+#ifdef LAB_MICOM_RADIO
+        KillTimer(hwnd, RADIO_TIMER);
+#endif
 #ifdef LAB_PROJECTION
         KillTimer(hwnd, PROJECTION_TIMER);
         projection_stop();
@@ -318,6 +356,9 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
         goto cleanup;
     pixels = bits;
     lab_reset();
+#ifdef LAB_MICOM_RADIO
+    lab_set_radio(&(RadioStation){0});
+#endif
 #ifdef LAB_PROJECTION
     lab_set_phone(LAB_PHONE_UNPLUGGED, 0, LAB_UNREPORTED);
 #endif
@@ -334,6 +375,12 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
                              0, 0, WIDTH, HEIGHT, NULL, NULL, instance, NULL);
     if (!window)
         goto cleanup;
+#ifdef LAB_MICOM_RADIO
+    if (!SetTimer(window, RADIO_TIMER, 500, NULL)) {
+        DestroyWindow(window);
+        goto cleanup;
+    }
+#endif
 #ifdef LAB_PROJECTION
     if (!SetTimer(window, PROJECTION_TIMER, 1000, NULL) || !projection_start(window)) {
         NKDbgPrintfW(L"LAB projection FAIL startup\n");

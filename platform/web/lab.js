@@ -34,11 +34,12 @@ function start({ exports: lab }) {
     context.putImageData(image, 0, 0);
 
     const bytes = new Uint8Array(lab.memory.buffer);
+    const string = pointer => decoder.decode(bytes.subarray(pointer, bytes.indexOf(0, pointer)));
     let screen = "";
     let i = 0;
     for (let pointer; (pointer = lab.web_control(i)); i++) {
       const [x, y, w, h, label, selected] = new Int32Array(bytes.buffer, pointer, 6);
-      const name = decoder.decode(bytes.subarray(label, bytes.indexOf(0, label)));
+      const name = string(label);
       let button = buttons[i];
       if (!button) {
         button = document.createElement("button");
@@ -77,6 +78,8 @@ function start({ exports: lab }) {
         screen = name;
       } else if (i >= 7 && selected >= 0) {
         button.setAttribute("aria-pressed", String(Boolean(selected)));
+        if (selected && lab.web_rt())
+          screen = [screen, name, string(lab.web_rt()) || "Sans RDS"].join(". ");
       }
     }
     for (; i < buttons.length; i++) {

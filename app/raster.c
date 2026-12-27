@@ -126,11 +126,19 @@ static unsigned glyph_index(const char **label)
     return '?' - 32;
 }
 
-void text(int x, int baseline, enum Font face, const char *label, Color color)
+int text_width(enum Font face, const char *label)
+{
+    int width = 0;
+    for (; *label; label++)
+        width += fonts[face].glyphs[glyph_index(&label)].advance;
+    return width;
+}
+
+static void draw_line(int x, int baseline, enum Font face, const char *label, const char *end, Color color)
 {
     const FontData *font = &fonts[face];
 
-    for (; *label; label++) {
+    for (; label != end && *label; label++) {
         const Glyph *glyph = &font->glyphs[glyph_index(&label)];
         const unsigned char *runs = font->runs + glyph->start;
         int left = x + glyph->left, gx = left;
@@ -152,4 +160,29 @@ void text(int x, int baseline, enum Font face, const char *label, Color color)
         }
         x += glyph->advance;
     }
+}
+
+void text(int x, int baseline, enum Font face, const char *label, Color color)
+{
+    draw_line(x, baseline, face, label, 0, color);
+}
+
+const char *text_line(int x, int baseline, int width, enum Font face, const char *label, Color color)
+{
+    const char *end = label, *space = 0;
+    while (*end) {
+        const char *last = end;
+        width -= fonts[face].glyphs[glyph_index(&last)].advance;
+        if (width < 0)
+            break;
+        if (*end == ' ')
+            space = end;
+        end = last + 1;
+    }
+    if (*end && *end != ' ' && space)
+        end = space;
+    draw_line(x, baseline, face, label, end, color);
+    while (*end == ' ')
+        end++;
+    return end;
 }

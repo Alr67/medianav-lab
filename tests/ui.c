@@ -92,12 +92,36 @@ static void check_projection_controls(void)
     draw();
 }
 
+static void check_radio(void)
+{
+    LabControl unused;
+    lab_reset();
+    assert(!lab_radio());
+    tap(1);
+    assert(!strcmp(lab_radio()->ps, "Aurore"));
+    tap(8);
+    assert(lab_radio()->khz == 94700 && !lab_radio()->ps[0] && !lab_radio()->text[0]);
+    RadioStation station = {107950, "WWWWWWWW", ""};
+    memset(station.text, 'W', 64);
+    lab_set_radio(&station);
+    draw();
+    assert(!lab_control(7, &unused));
+    assert(lab_tap(400, 300) == LAB_NONE && lab_radio()->khz == 107950);
+    lab_set_phone(LAB_PHONE_INTERRUPTED, 0, LAB_UNREPORTED);
+    assert(lab_tap(536, 46) == LAB_RELAUNCH_PHONE);
+    assert(!lab_control(8, &unused));
+    lab_set_radio(&(RadioStation){0});
+    assert(!lab_radio()->ps[0] && !lab_radio()->text[0]);
+    draw();
+}
+
 int main(void)
 {
     LabControl unused;
     unsigned short dark;
 
     check_french_glyphs();
+    check_radio();
     check_projection_controls();
     lab_reset();
     assert(control(0).selected == 1 && lab_volume() == 6);
@@ -114,7 +138,7 @@ int main(void)
 
     lab_tap(46, 276);
     assert(control(1).selected == 1 && control(7).selected == 1);
-    assert(strcmp(control(9).label, "FM 103,2") == 0);
+    assert(strcmp(control(9).label, "Rivage FM 103,2") == 0);
     tap(9);
     assert(control(9).selected == 1 && control(7).selected == 0);
     assert(draw() == dark);

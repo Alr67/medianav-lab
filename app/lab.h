@@ -2,6 +2,8 @@
 #ifndef LAB_H
 #define LAB_H
 
+#include "radio.h"
+
 enum { LAB_WIDTH = 800, LAB_HEIGHT = 480 };
 enum LabPlayer { LAB_SIMULATED, LAB_USB_READY, LAB_USB_MISSING, LAB_PLAYER_ERROR };
 enum LabAction {
@@ -34,6 +36,9 @@ typedef struct {
 
 void lab_reset(void);
 void lab_set_player(enum LabPlayer player);
+/* Supplying a tuner snapshot replaces the selectable demo with a read-only source. */
+void lab_set_radio(const RadioStation *station);
+const RadioStation *lab_radio(void);
 /* One bit per bound phone key, starting at LAB_PREVIOUS. */
 void lab_set_phone(enum LabPhone phone, unsigned phone_keys, enum LabPlayback playback);
 void lab_set_gps(enum LabGps status, const LabPosition *position);
