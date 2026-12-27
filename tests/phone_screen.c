@@ -40,12 +40,12 @@ static void screen(int index)
         return;
     }
     text(60, 140, CAPTION, reconnected ? "02    RECONNEXION USB" : "01    CONNEXION USB", accent);
-    text(58, 205, DISPLAY, played ? "Signal envoyé" :
+    text(58, 205, DISPLAY, played ? "Test terminé" :
          reconnected ? "De retour !" : "Prêt pour le test", white);
-    text(60, 255, BODY, played ? "Un son de 400 Hz pendant une demi-seconde." :
-         reconnected ? "Le poste est resté allumé." : "Touchez un bouton pour essayer la liaison.", gray);
-    text(60, 285, BODY, reconnected ? "Terminer ferme la session du téléphone." :
-         "La coupure sera suivie d'une reconnexion.", gray);
+    text(60, 255, BODY, played ? "Bip envoyé au poste." :
+         reconnected ? "La liaison USB est rétablie." : "Envoyez un bip au poste pour tester le son.", gray);
+    text(60, 285, BODY, played ? "Le téléphone a reçu le signal du micro simulé." :
+         "Micro simulé, sans accès au micro du PC.", gray);
 
     disk(643, 213, 87, slate);
     disk(643, 213, 71, base);
@@ -56,11 +56,7 @@ static void screen(int index)
     }
 
     round_fill((LabRect){30, 360, 352, 88}, 20, accent);
-    text(77, 412, TITLE, played ? "Rejouer le son" : "Tester le son", base);
-    for (int i = 0; i < 3; ++i) {
-        int h = i == 1 ? 14 : 7;
-        round_fill((LabRect){304 + i * 9, 404 - h, 5, 2 * h}, 2, base);
-    }
+    text(played ? 124 : 64, 412, TITLE, played ? "Refaire le test" : "Tester le son et le micro", base);
     round_fill((LabRect){410, 360, 360, 88}, 20, slate);
     text(442, 412, TITLE, reconnected ? "Terminer" : "Simuler la coupure", white);
     line(708, 404, 732, 404, 3, white);

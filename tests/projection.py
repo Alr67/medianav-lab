@@ -251,15 +251,20 @@ def first_mic_frame(pcm):
 def test_audio(session):
     session.start_media(SPEECH)
     session.open_channel(MIC)
+    check_audio_link(session, exercise_voice=True)
+
+
+def check_audio_link(session, *, exercise_voice=False):
+    """Send a beep and check the synthetic reply. Leave the microphone open for the caller."""
     session.send_media(SPEECH, struct.pack("<40h", *([4096] * 20 + [-4096] * 20)) * 200)
     session.microphone(True)
     # Each USB write carries two timestamped chunks of 16 kHz, 16-bit mono.
     samples = bytearray()
     start = None
     for pair in range(12):
-        if pair in (4, 8):  # Voice warmup must not interrupt an active stream.
+        if exercise_voice and pair in (4, 8):  # Voice warmup must not interrupt an active stream.
             session.send(CONTROL, 17, bytes((8, 1 if pair == 4 else 2)))
-        if pair == 6:
+        if exercise_voice and pair == 6:
             session.microphone(True)  # A repeated request must preserve the sample timeline.
         for size in (1020, 1022):
             message = session.expect(MIC, 0)

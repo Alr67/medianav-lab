@@ -2,7 +2,7 @@
 
 Use a simulated phone to test the [Media Nav Android Auto core](https://github.com/EllieCZSK/medianav-android-auto/tree/2104a4322d5b96d3e65e9abd85e091792e55397d) on a PC. Switch between projection and the lab radio, hear a test tone, interrupt the cable and reconnect without rebooting Windows CE. The phone renders the lab's own French controls. No Android device, Google app, host microphone or physical USB port participates.
 
-![The simulated phone in CE with Voir le poste, Tester le son and Simuler la coupure](projection.png)
+![The simulated phone in CE with Voir le poste, Tester le son et le micro and Simuler la coupure](projection.png)
 
 *QEMU capture after software decoding in the guest. The phone sends H.264 frames and receives touch events over the virtual USB cable.*
 
@@ -31,7 +31,7 @@ With existing checkouts, set `BEARSSL`, `H264BSD`, `AA`, `RETRO` and `WINCE_SDK`
 
 Start at low speaker volume. Wait for **Téléphone simulé**. The first boot includes a pause while CE prepares the USB driver.
 
-1. Choose **Voir le poste → Accueil → Navigation**. The phone sends a sample right turn in 300 metres. Choose **Retour au test**, then **Tester le son**. The waveform changes and the phone sends half a second of 400 Hz audio.
+1. Choose **Voir le poste → Accueil → Navigation**. The phone sends a sample right turn in 300 metres. Choose **Retour au test**, then **Tester le son et le micro**. The phone sends a half-second beep and checks the simulated microphone signal coming back from CE. Look for **Test terminé**. Use **Refaire le test** to repeat it.
 2. Choose **Voir le poste → Radio → FM 103,2**. Under **Audio téléphone**, change the volume with **−** and **+**. Use **Couper** to mute or **Rétablir** to restore the previous level.
 3. Open **Médias**. Tap **Précédent**, **Lecture / pause** and **Suivant**. The simulated phone sends back a short low, medium or high tone. Watch **Dernier état reçu** change from **Arrêt** to **En lecture**, **En pause** and **En lecture**. Return to **Radio** and touch **Android Auto** in the top bar.
 4. Choose **Simuler la coupure**. The dashboard reappears without the phone shortcut. The phone reconnects automatically on the same port. Look for **De retour !** and the green button.
@@ -43,7 +43,7 @@ Start at low speaker volume. Wait for **Téléphone simulé**. The first boot in
 
 ![The lab radio with FM 103,2 selected, phone volume at 6, a Couper button and the Android Auto shortcut](projection-radio.png)
 
-The phone starts at **6/10**, about 4 dB below full output on the tested CE image. **0** is silent. The level applies to media, speech and alerts, including sound already queued in CE. It survives the simulated cable interruption and resets when the demo exits. It leaves the microphone and the PC's master volume alone.
+The phone starts at **6/10**, about 4 dB below full output on the tested CE image. **0** is silent. The level applies to media, speech and alerts, including sound already queued in CE. It survives the simulated cable interruption and resets when the demo exits. It leaves the microphone and the PC's master volume alone. Even with **Couper** enabled, the phone can receive the simulated microphone signal. **Test terminé** confirms that exchange. It cannot tell whether you heard the beep.
 
 ![The native media tab showing En lecture above the three buttons the simulated phone requested](projection-media.png)
 
@@ -71,7 +71,7 @@ make test-projection-demo IMAGE=private/NK.bin
 | `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
 | `test-projection` | The three disconnection scenarios each run two sessions in one boot. The checks cover the client identity, eight advertised services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. Separate runs check audio during screen changes, between announcements and across disconnections. |
-| `test-projection-demo` | The five phone screens span multiple transfers. Automated taps open navigation, return to the audio test and visit the radio and media tabs before and after the interruption. The host checks distinctive pixels, all eight recorded tones, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
+| `test-projection-demo` | The five phone screens span multiple transfers. Automated taps test the audio link twice per connection and visit the radio and media tabs. The first session also opens navigation. The host checks 12 pairs of microphone packets per test, microphone closure, all ten output tones, screen pixels, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
 | [`test-aare`](#check-against-a-second-phone-implementation) | A separate JVM runs AARE's phone protocol stack against the same CE binary. It rejects the wrong guest certificate, then verifies two connections, touch, key reports, playback status, speech, microphone data, day mode and video focus. |
 
 For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=rom python3 -B tests/phone_demo.py build/qemu/qemu-system-mipsel private/NK.bin --display --check`. The WAV checks run in headless mode.

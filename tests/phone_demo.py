@@ -12,12 +12,13 @@ import tempfile
 import threading
 import time
 
-from aa_phone import (INPUT, MEDIA, NAVIGATION, PHONE_KEYS, PLAYBACK, SPEECH, Session,
+from aa_phone import (INPUT, MEDIA, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK, SPEECH, Session,
                       decode_key, decode_touch, fields, make_identity)
 from aausb import prepare_guest
 from aoa_peer import Phone
 from boot import capture, insert_stick, rpc, tap, wait_ticks, wait_uart
 from guest_io import check_bursts
+from projection import check_audio_link
 from run import ROOT, board_command, install_exit_handlers
 
 BUILD = ROOT / "build"
@@ -182,7 +183,7 @@ def run(qemu, image, directory, display, check):
     log = directory / "uart.log"
     wav = directory / "sound.wav"
     audio = "sdl" if display else "wav,path=" + str(wav).replace(",", ",,")
-    command = board_command(qemu, kernel, disk, display, audio=audio)
+    command = board_command(qemu, kernel, disk, display, audio=audio, mic_tone=True)
     with (Phone() as first, Phone("replug") as second, log.open("wb") as stream,
           first.guest(command, directory, stream, second) as vm, allow_window_close(vm, log, check)):
         for i, phone in enumerate((first, second)):
@@ -195,15 +196,17 @@ def run(qemu, image, directory, display, check):
             session.send(PLAYBACK, 0x8001, b"\x08\x01")  # Start stopped on each connection.
             session.start_media(SPEECH)
             session.start_media(MEDIA)
+            session.open_channel(MIC)
             session.start_video()
             session.send_video(frames[2 * i])
             if check:
                 check_screen(vm, directory, 2 * i)
                 tap(vm, 200, 400)
-            played = resumed = False
+            completed = 0
+            resumed = False
             while (choice := session.wait_button(check)) != "exit":
                 if choice == "dashboard":
-                    if check and (not played or resumed):
+                    if check and (completed != 2 or resumed):
                         raise RuntimeError("Unexpected dashboard request")
                     session.focus(False)
                     if check:
@@ -234,11 +237,20 @@ def run(qemu, image, directory, display, check):
                 elif choice == "back":
                     session.navigating = False
                 else:
-                    if check and played:
+                    if check and completed >= 2:
                         raise RuntimeError("Unexpected sound request")
-                    session.send_media(SPEECH, struct.pack("<40h", *([4096] * 20 + [-4096] * 20)) * 200)
-                    played = True
-                index = 4 if session.navigating else 2 * i + int(played)
+                    if completed:
+                        session.send_video(frames[2 * i])  # Clear the previous result on a repeat.
+                        if check:
+                            check_screen(vm, directory, 2 * i)
+                    closed = b"LAB projection microphone closed\n"
+                    count = log.read_bytes().count(closed)
+                    check_audio_link(session)
+                    session.microphone(False)
+                    wait_uart(log, closed, count=count + 1, vm=vm)
+                    session.ping()  # No microphone packets after close.
+                    completed += 1
+                index = 4 if session.navigating else 2 * i + (completed > 0)
                 session.send_video(frames[index])
                 if check:
                     check_screen(vm, directory, index)
@@ -246,8 +258,9 @@ def run(qemu, image, directory, display, check):
                         tap(vm, 400, 400)
                     elif resumed:
                         tap(vm, 600, 400)
+                    elif completed == 1:
+                        tap(vm, 200, 400)  # Reopen the microphone on the same connection.
                     else:
-                        wait_ticks(vm, 900)
                         tap(vm, 136, 46)
             if check and not resumed:
                 raise RuntimeError("The phone exited before the return from the dashboard")
@@ -265,9 +278,10 @@ def run(qemu, image, directory, display, check):
             print("Choose Quitter or close the QEMU window to finish.", flush=True)
             vm.wait()
     if not display:
-        check_bursts(wav, [(400, 500), (300, 80), (500, 80), (750, 80)] * 2)
+        check_bursts(wav, [(400, 500), (400, 500), (300, 80), (500, 80), (750, 80)] * 2)
     if check:
-        print("PASS: five projected screens, navigation, radio, media keys, reconnect and USB handback")
+        print("PASS: five projected screens, synthetic microphone, navigation, radio, media keys, "
+              "reconnect and USB handback")
 
 
 if __name__ == "__main__":

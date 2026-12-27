@@ -149,6 +149,8 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
                 if (i % 1024 >= 32) check(pcm[i].toInt() == period[i % 32] + (i / 1024) * 16)
             }
             println("MIC OK")
+            index = index or 1
+            draw()
         }
     }
 
@@ -200,8 +202,6 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
                 repeat(8000) { pcm[11 + 2 * it] = if (it % 40 < 20) 16 else -16 }
                 check(speech.sendPcm(pcm, 10, 16000, System.nanoTime() / 1000))
                 mic.openMic()
-                index = index or 1
-                draw()
             }
             p.x in 410..769 && p.y in 360..447 -> {
                 ended = true
