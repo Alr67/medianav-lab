@@ -156,6 +156,16 @@ make test-aa
 
 An existing checkout can be passed as `AA=/path/to/checkout`. The checks cover connection timing and day/night selection, the simulated USB host, the H.264 filler helper and microphone downsampling. They need no phone, certificates, firmware or installer. See the [integration notes](projects.md) for what remains unverified.
 
+### Test another version of the core
+
+Point `AA` at any checkout of Media Nav Android Auto. Changing the path rebuilds everything that uses it. With the [projection prerequisites](projection.md#build-the-demo), run the component, USB and complete session checks together.
+
+```sh
+make AA=/path/to/checkout IMAGE=private/NK.bin test-aa test-ehci test-aausb test-projection test-projection-demo
+```
+
+The build applies two [local patches](../third_party/medianav-android-auto) to copies of `aa.c`, `aa.h` and `audio.c`. It stops with `FAILED` if the surrounding code changed, or `previously applied` if the new version already contains a change. Update the patch in the first case and remove that part in the second. Your checkout stays unchanged.
+
 ### Exercise USB on MIPS without a ROM
 
 Use the same upstream checkout, [the lab QEMU build](emulation.md#build-the-emulator), Clang with a MIPS target, `ld.lld` and `llvm-objcopy`. After updating the board or the USB fixture, rerun `rom/build-qemu.sh` with the original archive. An older build can miss the pending read used to trigger disconnection. No kernel, CE compiler, physical USB device or phone is needed.

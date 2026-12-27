@@ -121,11 +121,17 @@ build/video/%.o: $(H264BSD)/src/%.c $(wildcard $(H264BSD)/src/*.h) tests/include
 	"$(RETRO)/bin/clang" $(CE_TARGET) -O2 -std=c11 -fno-strict-aliasing -ffunction-sections -fdata-sections \
 	    -Itests/include -Iplatform/wince/include -c $< -o $@
 
+# Rebuild when AA names another checkout, even if its files are older.
+build/core-path: FORCE | build
+	@echo '$(abspath $(AA))' | cmp -s - $@ || echo '$(abspath $(AA))' > $@
+FORCE:
+build/aau.dll build/aausb-check.exe build/mic-check.exe build/recovery-check.exe build/projection.exe: build/core-path
+
 # Keep the voice-first experiment separate from the unmodified test-mic baseline.
-build/projection-audio.c: $(AA)/platform/windows/audio.c third_party/medianav-android-auto/ce-audio.patch | build
+build/projection-audio.c: $(AA)/platform/windows/audio.c third_party/medianav-android-auto/ce-audio.patch build/core-path | build
 	patch --batch --forward --fuzz=0 --reject-file=- --output=$@ $< < $(word 2,$^)
 
-build/phone-core/aa.c build/phone-core/aa.h &: $(AA)/core/aa.c $(AA)/core/aa.h third_party/medianav-android-auto/phone-media.patch | build
+build/phone-core/aa.c build/phone-core/aa.h &: $(AA)/core/aa.c $(AA)/core/aa.h third_party/medianav-android-auto/phone-media.patch build/core-path | build
 	mkdir -p $(@D)
 	cp $(filter %.c %.h,$^) $(@D)
 	patch --batch --forward --fuzz=0 --reject-file=- -d $(@D) -p2 < $(filter %.patch,$^)
