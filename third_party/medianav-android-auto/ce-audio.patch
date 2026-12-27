@@ -1,9 +1,90 @@
 --- a/platform/windows/audio.c
 +++ b/platform/windows/audio.c
-@@ -80,18 +80,77 @@
-     }
- }
+@@ -19,5 +19,7 @@
+ static struct {
+     HWAVEOUT h;
+-    int failed, next, rec_tried;
++    int next, rec_tried;
++    size_t reserve;
++    WAVEHDR *held;              /* unprepare failed, retry before reusing this slot */
+     unsigned dry;               /* times it ran dry while the phone was sending */
+     DWORD last, told;
+@@ -41,11 +43,23 @@
+ static int mic_peak;
 
+-/* Queues one buffer, silence when pcm is NULL; 0 when all are in use. */
++static unsigned release_header(int i, WAVEHDR *h)
++{
++    unsigned error = waveOutUnprepareHeader(out[i].h, h, sizeof *h);
++    out[i].held = error ? h : NULL;
++    if (error) plat_log("channel %d: audio unprepare failed %u", i + AA_CH_MEDIA, error);
++    return error;
++}
++
++/* Advance the ring only when the driver has accepted the buffer. */
+ static int play(int i, const uint8_t *pcm, size_t k)
+ {
+     WAVEHDR *h = &out[i].hdr[out[i].next];
++    unsigned error;
+     if (h->dwFlags & WHDR_PREPARED) {
+-        if (!(h->dwFlags & WHDR_DONE)) return 0;
+-        waveOutUnprepareHeader(out[i].h, h, sizeof *h);
++        if (!(h->dwFlags & WHDR_DONE)) {
++            plat_log("channel %d: audio queue full, dropping", i + AA_CH_MEDIA);
++            return 0;
++        }
++        if (release_header(i, h)) return 0;
+     }
+     if (pcm) memcpy(out[i].data[out[i].next], pcm, k);
+@@ -54,6 +68,15 @@
+     h->dwBufferLength = (DWORD)k;
+     h->dwFlags = 0;
+-    waveOutPrepareHeader(out[i].h, h, sizeof *h);
+-    waveOutWrite(out[i].h, h, sizeof *h);
++    error = waveOutPrepareHeader(out[i].h, h, sizeof *h);
++    if (error) {
++        plat_log("channel %d: audio prepare failed %u", i + AA_CH_MEDIA, error);
++        return 0;
++    }
++    error = waveOutWrite(out[i].h, h, sizeof *h);
++    if (error) {
++        plat_log("channel %d: audio write failed %u", i + AA_CH_MEDIA, error);
++        release_header(i, h);
++        return 0;
++    }
+     out[i].next = (out[i].next + 1) % OUT_BUFS;
+     return 1;
+@@ -61,15 +84,17 @@
+
+ /* Puts the reserve in front when everything queued has been played. */
+-static void refill(int ch, int i)
++static int refill(int ch, int i)
+ {
+     const WAVEHDR *h = &out[i].hdr[(out[i].next + OUT_BUFS - 1) % OUT_BUFS];
+-    size_t n = RESERVE_MS * (i == 0 ? 192 : 32), k;     /* bytes a millisecond */
++    size_t k;
+     DWORD now = GetTickCount();
+     if (!(h->dwFlags & WHDR_PREPARED) || (h->dwFlags & WHDR_DONE)) {
+         if (out[i].last && now - out[i].last < 500) out[i].dry++;       /* a longer pause is the phone's own */
+-        for (; n; n -= k) {
+-            k = n < OUT_BYTES ? n : OUT_BYTES;
+-            play(i, NULL, k);
+-        }
++        out[i].reserve = RESERVE_MS * (i == 0 ? 192 : 32);
++    }
++    while (out[i].reserve) {
++        k = out[i].reserve < OUT_BYTES ? out[i].reserve : OUT_BYTES;
++        if (!play(i, NULL, k)) return 0;
++        out[i].reserve -= k;
+     }
+     out[i].last = now;
+@@ -79,5 +104,40 @@
+         out[i].told = now;
+     }
+-}
++    return 1;
++}
++
 +#ifdef LAB_PROJECTION
 +void audio_handle(int i, HWAVEOUT stream);
 +
@@ -26,7 +107,7 @@
 +    for (j = 0; j < OUT_BUFS; j++) {
 +        WAVEHDR *h = &out[i].hdr[j];
 +        if (h->dwFlags & WHDR_PREPARED) {
-+            error = waveOutUnprepareHeader(device, h, sizeof *h);
++            error = release_header(i, h);
 +            if (error) return error;
 +        }
 +    }
@@ -37,20 +118,21 @@
 +    return error;
 +}
 +#endif
-+
+
  void plat_audio(int ch, const uint8_t *pcm, size_t len)
- {
-     int i = ch - AA_CH_MEDIA;
+@@ -86,4 +146,8 @@
      size_t k;
      if (i < 0 || i > 2) return;
 +#ifdef _WIN32_WCE
 +    if (!len) return;
 +#endif
++    if (out[i].held && release_header(i, out[i].held)) return;
      if (!out[i].rec_tried) {
          out[i].rec_tried = 1;
-         out[i].rec = record_open(rec_name[i]);
+@@ -91,6 +155,28 @@
      }
      if (out[i].rec) fwrite(pcm, 1, len, out[i].rec);
+-    if (!out[i].h && !out[i].failed) {
 +#ifdef LAB_PROJECTION
 +    if (i && out[i].h && drained(i)) {
 +        unsigned error = close_prompt(i);
@@ -60,11 +142,11 @@
 +        }
 +    }
 +#endif
-     if (!out[i].h && !out[i].failed) {
++    if (!out[i].h) {
          WAVEFORMATEX f = { 0 };
 +#ifdef _WIN32_WCE
 +        /* The first open stream sets the shared clock, including 48 kHz microphone capture. */
-+        if (i && !out[0].h && !out[0].failed) {
++        if (i && !out[0].h) {
 +            WAVEFORMATEX media = { WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0 };
 +            if (waveOutOpen(&out[0].h, DEVICE, &media, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
 +                plat_log("48 kHz media open failed before channel %d, microphone timing may be affected", ch);
@@ -77,28 +159,34 @@
 +#endif
          f.wFormatTag = WAVE_FORMAT_PCM;
          f.nChannels = i == 0 ? 2 : 1;
-         f.nSamplesPerSec = i == 0 ? 48000 : 16000;
-@@ -102,9 +161,15 @@
+@@ -101,16 +187,17 @@
+         if (waveOutOpen(&out[i].h, DEVICE, &f, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
              plat_log("cannot open audio output for channel %d", ch);
-             out[i].failed = 1;
+-            out[i].failed = 1;
              out[i].h = NULL;
 -        } else audio_playing = 1;
 -    }
 -    if (!out[i].h || !len) return;
+-    refill(ch, i);
 +        }
 +#ifdef LAB_PROJECTION
 +        if (out[i].h) audio_handle(i, out[i].h);
-+        else if (i) out[i].failed = 0;  /* retry a transient prompt open on the next packet */
 +#endif
 +    }
 +    if (!out[i].h) return;
 +    audio_playing = 1;
 +    if (!len) return;
-     refill(ch, i);
++    if (!refill(ch, i)) return;
      for (; len; pcm += k, len -= k) {
          k = len < OUT_BYTES ? len : OUT_BYTES;
-@@ -211,3 +276,24 @@
-     mic_ev = CreateEvent(NULL, FALSE, FALSE, NULL);
+-        if (!play(i, pcm, k)) {
+-            plat_log("channel %d: audio queue full, dropping", ch);
+-            return;
+-        }
++        if (!play(i, pcm, k)) return;
+     }
+ }
+@@ -212,2 +299,24 @@
      CloseHandle(CreateThread(NULL, 0, mic_thread, NULL, 0, NULL));
  }
 +
@@ -112,6 +200,7 @@
 +        unsigned error;
 +        if (!device) continue;
 +        error = waveOutReset(device);
++        if (!error && out[i].held) error = release_header(i, out[i].held);
 +        if (i && !error) error = close_prompt(i);
 +        if (error) {
 +            plat_log("audio cleanup failed on channel %d: %u", i + AA_CH_MEDIA, error);

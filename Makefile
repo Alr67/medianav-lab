@@ -84,11 +84,16 @@ build/medianav.exe build/medianav-gps.exe: $(APP) $(HEADERS) platform/wince/main
 build/storage-check.exe: tests/storage_wince.c
 build/audio-check.exe: tests/audio_wince.c platform/wince/include/windows.h build/libwave.a
 build/duplex-check.exe: tests/duplex_wince.c platform/wince/include/windows.h build/libwave.a
-build/mic-check.exe: tests/mic_wince.c platform/wince/include/windows.h platform/wince/include/string.h \
-                     tests/include/stdio.h platform/wince/include/stdlib.h build/libwave.a \
-                     $(AA)/core/aa.h $(AA)/platform/windows/win.h $(AA)/platform/windows/audio.c \
-                     $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h
-build/mic-check.exe: CFLAGS_LAB += -Itests/include -I$(AA)/core -I$(AA)/platform/windows
+build/mic-check.exe build/recovery-check.exe: platform/wince/include/windows.h platform/wince/include/string.h \
+            tests/include/stdio.h platform/wince/include/stdlib.h build/libwave.a $(AA)/core/aa.h \
+            $(AA)/platform/windows/win.h $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h
+build/mic-check.exe build/recovery-check.exe: CFLAGS_LAB += -Itests/include -I$(AA)/core -I$(AA)/platform/windows
+build/mic-check.exe: tests/mic_wince.c $(AA)/platform/windows/audio.c
+
+# The probe includes the generated source to intercept wave calls only in this executable.
+build/recovery-check.exe: tests/recovery_wince.c build/projection-audio.c build/libcoredll.a Makefile
+	$(CE_CC) -DLAB_PROJECTION -Ibuild $(filter-out build/projection-audio.c,$(filter %.c %.a,$^)) \
+	    -Wl,-e,WinMain,--no-insert-timestamp -o $@
 
 build/aausb-check.exe build/projection.exe build/aau.dll: CFLAGS_LAB += -Itests/include -I$(AA)/platform/ehci -isystem $(AA)/platform/wince
 build/aausb-check.exe build/projection.exe build/aau.dll: platform/wince/include/windows.h platform/wince/include/string.h tests/include/winioctl.h \
@@ -168,8 +173,9 @@ test-aausb: build/aausb-check.exe build/aau.dll
 test-aoa-peer: test-ehci
 	PYTHONPATH=rom $(PYTHON) -B tests/aoa_peer.py "$(QEMU)" build/ehci.bin
 
-test-projection: build/projection.exe build/aau.dll web
+test-projection: build/projection.exe build/aau.dll build/recovery-check.exe web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" recovery
 	PYTHONPATH=rom $(PYTHON) -B tests/projection.py "$(QEMU)" "$(IMAGE)"
 	PYTHONPATH=rom $(PYTHON) -B tests/projection_audio.py "$(QEMU)" "$(IMAGE)"
 

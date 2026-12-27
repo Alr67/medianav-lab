@@ -102,6 +102,20 @@ def check_bursts(path, bursts):
         begin += (200 + ms) * 48
 
 
+def check_recovery(sound):
+    frames = pcm(sound)
+    start = next((i for i, frame in enumerate(frames) if any(frame)), len(frames))
+    data = frames[start:start + 70 * 960]
+    if start < 9600 or len(data) != 70 * 960 or any(l or r for l, r in frames[start + len(data):]):
+        raise RuntimeError("Expected 200 ms of silence followed by 70 complete packets")
+    # Each 20 ms packet increases the input magnitude by 256 on both channels.
+    step = data[-1][0] / 70
+    for i, (left, right) in enumerate(data):
+        level = step * (i // 960 + 1)
+        if step < 25 or abs(left - level) > 2 or abs(right + level) > 2:
+            raise RuntimeError(f"Incorrect recovery audio at frame {i}: {left}, {right}")
+
+
 def check_duplex(sound, playback):
     # Device 0: 24,000 frames whose level steps every 1,024, scaled by one CE gain.
     frames = pcm(sound)
@@ -181,6 +195,9 @@ def main(qemu, image, mode):
         elif mode == "mic":
             check_speech(sound)
             print("PASS: Android Auto audio module on CE, 400 Hz playback and 16 kHz mic callbacks")
+        elif mode == "recovery":
+            check_recovery(sound)
+            print("PASS: 70 ordered stereo packets after transient CE wave output failures")
         elif mode == "duplex":
             check_duplex(sound, playback)
             print("PASS: CE wave devices 0 and 1 playing and recording together")
@@ -192,6 +209,6 @@ def main(qemu, image, mode):
 
 if __name__ == "__main__":
     install_exit_handlers()
-    if len(sys.argv) != 4 or sys.argv[3] not in ("storage", "audio", "mic", "duplex", "gps"):
-        sys.exit(f"Usage: {sys.argv[0]} path/to/qemu-system-mipsel path/to/nk.bin storage|audio|mic|duplex|gps")
+    if len(sys.argv) != 4 or sys.argv[3] not in ("storage", "audio", "mic", "duplex", "gps", "recovery"):
+        sys.exit(f"Usage: {sys.argv[0]} path/to/qemu-system-mipsel path/to/nk.bin storage|audio|mic|duplex|gps|recovery")
     main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
