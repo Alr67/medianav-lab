@@ -182,6 +182,37 @@ def test_audio(session):
     print("Matched 12 pairs of microphone packets during playback", flush=True)
 
 
+def stall_microphone(vm, log):
+    pressure = b"fixture phone backpressure\n"
+    wait_uart(log, pressure, count=log.read_bytes().count(pressure) + 1, vm=vm)
+    wait_ticks(vm, 256)
+
+
+def test_stalled_touch(vm, log, session):
+    tap(vm, 600, 100)
+    tap(vm, 200, 300)
+    wait_ticks(vm, 1200)
+    # Resume reading. Any stale input among the microphone data must fail.
+    for _ in range(24):
+        session.expect(MIC, 0)
+    button(vm, (400, 180))
+    action, x, y = session.read_touch(allow_mic=True)
+    if action != 0 or abs(x - 400) > 3 or abs(y - 180) > 3:
+        raise RuntimeError(f"Unexpected touch after recovery: {(action, x, y)}")
+    # Once DOWN was delivered, its matching UP must survive another stall.
+    stall_microphone(vm, log)
+    wait_ticks(vm, 1200)
+    release(vm)
+    for _ in range(32):
+        action, x, y = session.read_touch(allow_mic=True)
+        if action == 1 and abs(x - 400) <= 3 and abs(y - 180) <= 3:
+            print("Matched release without replaying expired taps", flush=True)
+            return
+        if action != 2:
+            break
+    raise RuntimeError("The held gesture did not end after recovery")
+
+
 def run(qemu, image, directory, loss):
     stalled = loss != "unplug"
     context = make_identity(directory)
@@ -214,13 +245,27 @@ def run(qemu, image, directory, loss):
             for _ in range(0, 65536, len(keyframe)):
                 session.send_video(keyframe)
             expect_screen(vm, directory, "projection before timeout", digest)
+            if loss == "read timeout":
+                session.focus(False)
+                expect_screen(vm, directory, "radio before stall", screens["steps"][-1]["sha256"])
             test_audio(session)
-            wait_uart(log, b"fixture phone backpressure\n")
+            stall_microphone(vm, log)
             if loss == "write timeout":
+                test_stalled_touch(vm, log, session)
+                stall_microphone(vm, log)
+                tap(vm, 600, 100)  # This gesture must never reach the next phone.
                 # Complete the driver's pending read while its microphone write is blocked.
-                wait_ticks(vm, 256)
                 session.send(CONTROL, 12, b"\x08\x01")
                 wait_uart(log, b"LAB projection write error 1460\n", timeout=30)
+            else:
+                # The UI must work before the blocked write or read returns.
+                tap(vm, 400, 300)
+                expect_screen(vm, directory, "radio during USB stall", screens["connectedPreset"], timeout=1.5)
+                tap(vm, 110, 300)
+                tap(vm, 536, 46)
+                expect_screen(vm, directory, "resume during USB stall", screens["waiting"], timeout=1.5)
+                if b"LAB projection disconnect" in log.read_bytes():
+                    raise RuntimeError("The phone disconnected before the stalled radio check")
             wait_uart(log, b"LAB projection disconnect 1460\n", timeout=30)
         else:
             session.start_video()
@@ -245,7 +290,8 @@ def run(qemu, image, directory, loss):
         expect_screen(vm, directory, "working radio control", screens["preset"])
         if stalled:
             # Keep the cable attached past the 4 s driver setup delay.
-            wait_ticks(vm, 4608)
+            for _ in range(2):
+                wait_ticks(vm, 2304)
             rpc(vm, "device_del", id="peer")
 
         wait_uart(log, b"LAB AAU attach peer\n", count=2)
@@ -264,7 +310,7 @@ def run(qemu, image, directory, loss):
         # Close between the two microphone messages carried by one USB transfer.
         session.expect(MIC, 0)
         session.send(MIC, 0x8005, b"\x08\x00")
-        if fields(session.expect(MIC, 0x8006, closing_mic=True)).get(1) != 0:
+        if fields(session.expect(MIC, 0x8006, allow_mic=True)).get(1) != 0:
             raise RuntimeError("The head unit could not close the microphone")
         wait_uart(log, b"LAB projection microphone closed\n", count=2)
         session.goodbye()

@@ -12,10 +12,21 @@ int audio_session_end(void);
 static HWND window;
 static HANDLE mutex, port;
 static VideoDecoder *decoder;
-static unsigned short frame[AA_WIDTH * AA_HEIGHT];
-static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
 static DWORD waiting_since, write_error;
-static int retried, pressed, night, failed;
+static int retried, failed;
+
+/* The window thread takes only ui. The other threads take the core lock
+   first, then release ui before decoding or calling the phone. */
+static CRITICAL_SECTION ui;
+static HANDLE wake;
+static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
+static unsigned short frames[2][AA_WIDTH * AA_HEIGHT];
+static int front, displayed, pressed, night;
+static struct Controls {
+    int night_changed, resume, tick, count;
+    DWORD down_at;
+    struct { int action, x, y; } touches[3]; /* DOWN, latest MOVE, UP */
+} pending;
 
 void core_lock(void) { WaitForSingleObject(mutex, INFINITE); }
 void core_unlock(void) { ReleaseMutex(mutex); }
@@ -54,13 +65,19 @@ int plat_usb_write(const uint8_t *data, size_t length)
     return 0;
 }
 
-/* Notifications carry no frame or session pointer. The UI reads the latest
-   state under the same lock, even when older notifications are still queued. */
+/* Publish only complete frames. A focus change ends the current gesture. */
 static void show(enum View next)
 {
+    EnterCriticalSection(&ui);
     view = next;
-    if (view != PROJECTED)
-        pressed = 0;
+    pending.resume = 0;
+    if (view == PROJECTED)
+        front ^= 1;
+    else
+        pending.count = pressed = 0;
+    if (view == OFF)
+        pending = (struct Controls){0};
+    LeaveCriticalSection(&ui);
     if (!PostMessageW(window, LAB_FRAME, 0, 0))
         failed = 1;
 }
@@ -83,35 +100,59 @@ void plat_show(int on)
     }
 }
 
-void projection_resume(void)
+static void tick(void)
 {
-    core_lock();
-    if (port && (view == NATIVE || view == RETRY)) {
-        wait_picture(0);
-        aa_video_focus(1);
-    }
-    core_unlock();
-}
-
-void projection_tick(void)
-{
-    core_lock();
-    if (port) {
-        aa_tick();
-        if (view == WAITING && GetTickCount() - waiting_since >= 2000) {
-            /* The phone starts a new stream on focus gain. Try once automatically. */
-            aa_video_focus(0);
-            if (!video_reset(decoder))
-                failed = 1;
-            if (retried) {
-                show(RETRY);
-            } else {
-                wait_picture(1);
-                aa_video_focus(1);
-            }
+    aa_tick();
+    if (port && view == WAITING && GetTickCount() - waiting_since >= 2000) {
+        /* The phone starts a new stream on focus gain. Try once automatically. */
+        aa_video_focus(0);
+        if (!video_reset(decoder))
+            failed = 1;
+        if (retried) {
+            show(RETRY);
+        } else {
+            wait_picture(1);
+            aa_video_focus(1);
         }
     }
-    core_unlock();
+}
+
+static DWORD controls(void *unused)
+{
+    (void)unused;
+    while (WaitForSingleObject(wake, INFINITE) == 0) {
+        /* Take the batch only after locking the session. Disconnect can
+           then discard pending touches before the next phone connects. */
+        core_lock();
+        EnterCriticalSection(&ui);
+        /* Discard an unsent press older than one keep-alive interval.
+           A release for an already transmitted press must still go out. */
+        if (pending.count && pending.touches[0].action == AA_TOUCH_DOWN &&
+            GetTickCount() - pending.down_at >= 1000)
+            pending.count = pressed = 0;
+        struct Controls due = pending;
+        int dark = night;
+        pending = (struct Controls){0};
+        LeaveCriticalSection(&ui);
+
+        for (int i = 0; port && view == PROJECTED && i < due.count; ++i)
+            aa_touch(due.touches[i].action, due.touches[i].x, due.touches[i].y);
+        if (port && due.night_changed)
+            aa_night(dark);
+        if (due.resume && (view == NATIVE || view == RETRY)) {
+            if (port) {
+                wait_picture(0);
+                aa_video_focus(1);
+            } else {
+                show(OFF);
+            }
+        }
+        if (port && due.tick)
+            tick();
+        core_unlock();
+    }
+    NKDbgPrintfW(L"LAB projection FAIL control event\n");
+    return 1;
 }
 
 int plat_video(const uint8_t *data, size_t length)
@@ -125,7 +166,7 @@ int plat_video(const uint8_t *data, size_t length)
         return 0;
     }
     memcpy(writable, data, length);
-    switch (video_decode(decoder, writable, length, frame)) {
+    switch (video_decode(decoder, writable, length, frames[front ^ 1])) {
     case VIDEO_FRAME:
         show(PROJECTED);
         break;
@@ -146,36 +187,66 @@ int plat_video(const uint8_t *data, size_t length)
 
 int projection_draw(unsigned short *pixels)
 {
-    core_lock();
-    int visible = view == PROJECTED;
-    if (visible)
-        memcpy(pixels, frame, sizeof(frame));
+    EnterCriticalSection(&ui);
+    displayed = view == PROJECTED;
+    if (displayed)
+        memcpy(pixels, frames[front], sizeof(frames[front]));
     else
-        lab_set_phone(view == NATIVE ? LAB_PHONE_READY : view == WAITING ? LAB_PHONE_WAITING :
+        lab_set_phone(pending.resume || view == WAITING ? LAB_PHONE_WAITING : view == NATIVE ? LAB_PHONE_READY :
                       view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE);
-    core_unlock();
-    return visible;
+    LeaveCriticalSection(&ui);
+    return displayed;
 }
 
 int projection_touch(int action, int x, int y)
 {
-    core_lock();
-    int visible = view == PROJECTED;
-    if (visible && (action == AA_TOUCH_DOWN || pressed)) {
+    EnterCriticalSection(&ui);
+    int projected = view == PROJECTED;
+    int start = action == AA_TOUCH_DOWN;
+    if (displayed && projected && (start ? !pressed && !pending.count : pressed)) {
+        /* Never queue a second gesture behind one the phone has not read. */
+        if (start)
+            pending.down_at = GetTickCount();
+        if (action == AA_TOUCH_MOVE && pending.count &&
+            pending.touches[pending.count - 1].action == AA_TOUCH_MOVE)
+            --pending.count;
+        int i = pending.count++;
+        pending.touches[i].action = action;
+        pending.touches[i].x = x;
+        pending.touches[i].y = y;
         pressed = action != AA_TOUCH_UP;
-        aa_touch(action, x, y);
+        SetEvent(wake);
     }
-    core_unlock();
-    return visible;
+    LeaveCriticalSection(&ui);
+    return displayed || projected; /* Never click through a focus change. */
 }
 
 void projection_night(int enabled)
 {
-    core_lock();
+    EnterCriticalSection(&ui);
     night = enabled;
-    if (port)
-        aa_night(night);
-    core_unlock();
+    pending.night_changed = 1;
+    LeaveCriticalSection(&ui);
+    SetEvent(wake);
+}
+
+void projection_resume(void)
+{
+    EnterCriticalSection(&ui);
+    if (view == NATIVE || view == RETRY) {
+        pending.resume = 1;
+        lab_set_phone(LAB_PHONE_WAITING);
+        SetEvent(wake);
+    }
+    LeaveCriticalSection(&ui);
+}
+
+void projection_tick(void)
+{
+    EnterCriticalSection(&ui);
+    pending.tick = 1;
+    LeaveCriticalSection(&ui);
+    SetEvent(wake);
 }
 
 static BOOL session(HANDLE device)
@@ -186,8 +257,12 @@ static BOOL session(HANDLE device)
     core_lock();
     write_error = 0;
     port = device;
+    EnterCriticalSection(&ui);
+    int dark = night;
+    pending = (struct Controls){0};
+    LeaveCriticalSection(&ui);
     aa_start();
-    aa_night(night);
+    aa_night(dark);
     core_unlock();
     for (;;) {
         DWORD count = 0;
@@ -272,7 +347,14 @@ int projection_start(void *hwnd)
 {
     window = hwnd;
     night = lab_night();
+    InitializeCriticalSection(&ui);
     mutex = CreateMutexW(NULL, FALSE, NULL);
-    HANDLE thread = mutex ? CreateThread(NULL, 0, run, NULL, 0, NULL) : NULL;
+    wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!mutex || !wake)
+        return 0;
+    HANDLE thread = CreateThread(NULL, 0, controls, NULL, 0, NULL);
+    if (!thread || !CloseHandle(thread))
+        return 0;
+    thread = CreateThread(NULL, 0, run, NULL, 0, NULL);
     return thread && CloseHandle(thread);
 }

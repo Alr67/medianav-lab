@@ -136,15 +136,15 @@ class Session:
         _require(len(payload) >= 2, "Guest message without an id")
         return channel, bool(flags & _CHANNEL_CONTROL), int.from_bytes(payload[:2], "big"), payload[2:]
 
-    def expect(self, channel, msg_id, control=False, *, interactive=False, closing_mic=False):
-        """Wait for a specific reply. The microphone can still be sending as it closes."""
+    def expect(self, channel, msg_id, control=False, *, interactive=False, allow_mic=False):
+        """Wait for a specific reply, optionally draining live microphone packets."""
         deadline = time.monotonic() + self.timeout
         while True:
             got_channel, got_control, got_id, body = self.recv()
             if (got_channel, got_id, got_control) == (channel, msg_id, control):
                 return body
-            if self._encrypted and closing_mic and (got_channel, got_control, got_id) == (MIC, False, 0):
-                _require(len(body) in (1028, 1030), "Malformed microphone packet during close")
+            if self._encrypted and allow_mic and (got_channel, got_control, got_id) == (MIC, False, 0):
+                _require(len(body) in (1028, 1030), "Malformed microphone packet")
             else:
                 _require(self._encrypted and (got_channel, got_id) == (CONTROL, 11),
                          f"Expected channel {channel} message {msg_id:#06x}, got channel {got_channel} "
@@ -210,9 +210,9 @@ class Session:
         """One Annex B access unit. The first IDR needs in-band or previously sent SPS/PPS."""
         self.send_media(VIDEO, access_unit)
 
-    def read_touch(self):
+    def read_touch(self, *, allow_mic=False):
         """(action, x, y) of the next touch report from the guest."""
-        return decode_touch(self.expect(INPUT, 0x8001))
+        return decode_touch(self.expect(INPUT, 0x8001, allow_mic=allow_mic))
 
     def expect_focus(self, projected, *, unsolicited=False, interactive=False):
         focus = fields(self.expect(VIDEO, 0x8008, interactive=interactive))
