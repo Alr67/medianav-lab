@@ -94,8 +94,8 @@ def needs_pairing(command, directory, path):
         trace = log.read_bytes()
         if b"LAB core service discovery" not in trace:
             return True
-        if b"LAB core M2: first video data" not in trace:
-            raise RuntimeError("AARE disconnected before sending video")
+        if b"LAB projection decoded first picture\n" not in trace:
+            raise RuntimeError("AARE disconnected before CE decoded a picture")
         print("AARE disconnected.")
     return False
 

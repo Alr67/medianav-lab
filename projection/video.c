@@ -74,6 +74,10 @@ enum VideoResult video_decode(VideoDecoder *decoder, u8 *data, u32 size, u16 *pi
         if (result == H264BSD_HDRS_RDY) {
             /* The decoder resubmits the first slice after activating the SPS. */
             u32 matrix = h264bsdMatrixCoefficients(storage);
+            const vuiParameters_t *vui = storage->activeSps->vuiParameters;
+            /* The Android 11 test encoder fills all three colour fields with zero. */
+            if (!matrix && vui && !vui->colourPrimaries && !vui->transferCharacteristics)
+                matrix = 2;  /* Use the same BT.601 fallback as unspecified colour. */
             if (headers || used || h264bsdProfile(storage) != 66 ||
                 h264bsdPicWidth(storage) != VIDEO_WIDTH / 16 ||
                 h264bsdPicHeight(storage) != VIDEO_HEIGHT / 16 ||

@@ -184,6 +184,8 @@ int plat_video(const uint8_t *data, size_t length)
     memcpy(writable, data, length);
     switch (video_decode(decoder, writable, length, frames[front ^ 1])) {
     case VIDEO_FRAME:
+        if (view == WAITING)
+            NKDbgPrintfW(L"LAB projection decoded first picture\n");
         show(PROJECTED);
         break;
     case VIDEO_WAIT:

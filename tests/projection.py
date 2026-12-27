@@ -61,6 +61,18 @@ def gesture(session):
     raise RuntimeError(f"Unexpected touch sequence: {events}")
 
 
+def colour_description(keyframe, primaries, transfer, matrix):
+    """Replace the three eight-bit colour fields in the synthetic x264 SPS."""
+    end = next(re.finditer(rb"\x00\x00\x00?\x01\x68", keyframe)).start()
+    sps = keyframe[:end]
+    # In this fixture the colour fields start one bit into a byte, between flags.
+    original = bytes.fromhex("81 01 03 20")  # 2, 2, 6 (SMPTE 170M)
+    if sps.count(original) != 1:
+        raise ValueError("Unexpected x264 colour description")
+    values = (primaries << 23) | (transfer << 15) | (matrix << 7)
+    return sps.replace(original, (0x80000020 | values).to_bytes(4, "big")) + keyframe[end:]
+
+
 def test_touch(vm, session, x, y):
     tap(vm, x, y)
     events = gesture(session)
@@ -201,14 +213,23 @@ def test_focus(vm, directory, session, frames, screens):
     expect_screen(vm, directory, "projection resumed from the dashboard", digest)
     test_touch(vm, session, 400, 200)
 
-    # A bad picture triggers the core's keyframe request, without another login.
-    session.send(VIDEO, 0, bytes(8) + b"\x00\x00\x01")
-    session.expect_focus(False, unsolicited=True)
-    session.expect_focus(True, unsolicited=True)
-    session.expect_ack(VIDEO)
-    screen("waiting")
-    session.send_video(keyframe)
-    expect_screen(vm, directory, "fresh frame after rejected picture", digest)
+    def reject(picture):
+        session.send(VIDEO, 0, bytes(8) + picture)
+        session.expect_focus(False, unsolicited=True)
+        session.expect_focus(True, unsolicited=True)
+        session.expect_ack(VIDEO)
+        screen("waiting")
+
+    reject(b"\x00\x00\x01")
+    session.send_video(colour_description(keyframe, 0, 0, 0))
+    expect_screen(vm, directory, "Android 11 zero colour fields after decoder reset", digest)
+    for colours in ((2, 0, 0), (0, 2, 0), (0, 0, 1)):
+        # A fresh decoder is required because the SPS ID stays the same.
+        session.focus(False)
+        resume()
+        reject(colour_description(keyframe, *colours))
+        session.send_video(keyframe)
+        expect_screen(vm, directory, f"recovery after unsupported colours {colours}", digest)
 
     session.send(PLAYBACK, 0x8001, b"\x08\x02")
     session.focus(False)
@@ -479,6 +500,7 @@ def run(qemu, image, directory, loss):
                     test_touch(vm, session, 200 if i == 1 else 600, 400)
                 session.send_video(data)
                 expect_screen(vm, directory, f"projected frame {i}", digest)
+            wait_uart(log, b"LAB projection decoded first picture\n", vm=vm)
             swipe(vm, session)
             test_focus(vm, directory, session, frames, screens)
             test_audio(session)

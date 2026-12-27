@@ -70,7 +70,7 @@ make test-projection-demo IMAGE=private/NK.bin
 | --- | --- |
 | `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. Socket pairs and a mock ADB client check the Android relay and cleanup. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
-| `test-projection` | The three disconnection scenarios each run two sessions in one boot. The checks cover the client identity, eight advertised services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. Separate runs check audio during screen changes, between announcements and across disconnections. |
+| `test-projection` | The three disconnection scenarios each run two sessions in one boot. The checks cover the client identity, eight advertised services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, colour labels, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. Separate runs check audio during screen changes, between announcements and across disconnections. |
 | `test-projection-demo` | The five phone screens span multiple transfers. Automated taps test the audio link twice per connection and visit the radio and media tabs. The first session also opens navigation. The host checks 12 pairs of microphone packets per test, microphone closure, all ten output tones, screen pixels, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
 | [`test-aare`](#check-against-a-second-phone-implementation) | A separate JVM runs AARE's phone protocol stack against the same CE binary. It rejects the wrong guest certificate, then verifies two connections, touch, key reports, playback status, speech, microphone data, day mode and video focus. |
 
@@ -146,7 +146,30 @@ Use the [AARE Android app](https://github.com/prototux/AARE/releases/tag/v1.6.0)
 4. The first connection normally closes. Compare the 16 hexadecimal digits shown by AARE with the start of the printed SHA-256 fingerprint. Only if they match, tap **Trust** in AARE, then press Enter in the terminal. If there is no matching prompt, cancel with Ctrl+C. A fresh CE boot reuses the same identity for this one retry.
 5. Wait for AARE's dashboard and open the app list. Select the exit tile to return to the CE dashboard. **Android Auto** returns to the same session. Close the QEMU window to finish. Turn off the developer server and forget the test receiver in AARE or discard the VM.
 
+If CE shows **Réessayer** on the first connection, the phone took more than about four seconds to send a picture. Choose it once the phone has caught up.
+
+To hear a media app, use Android 10 or later. In AARE open **Car audio → Screen-capture permission** and accept Android's prompt. The permission ends when AARE's process stops.
+
 The [relay](../tests/aare_app.py) forwards one private Unix socket through ADB to `localabstract:aare_hu`. It translates the USB fixture's length prefixes and leaves the projection stream intact. The ADB server must share the host filesystem with the relay. The relay removes its own forward and temporary CE files on exit. Each new run generates a fresh identity, so AARE may report a changed certificate.
+
+### Results with Android 11
+
+![Music Player on the projected screen, playing the 450 Hz test track at 0:06](projection-aare-audio.png)
+
+Bliss OS with Android 11 ran in QEMU with VirGL graphics and AARE 1.6.0. Picture, touch and media sound worked in the same session. Three local test tracks at 330, 450 and 750 Hz made it possible to compare the title on screen, Android's media session and the frequency recorded at the CE output.
+
+| Player | Previous and next in CE | Choosing a track on the projected screen |
+| --- | --- | --- |
+| [Fossify Music Player 1.8.6](https://github.com/FossifyOrg/Music-Player/releases/tag/1.8.6) | Previous restarted the track, then selected the one before it. Next was not tried. | The title, media session and sound all changed to the chosen track. |
+| [Auxio 4.1.5](https://github.com/OxygenCobalt/Auxio/releases/tag/v4.1.5) | Both changed the track and the sound. | The title changed to 450 Hz while Auxio kept playing 750 Hz. In the one run that continued, Previous then crashed AARE. |
+
+Use Fossify Music Player for this test. From their source code, AARE can fall back to a play request that Auxio does not handle. Fossify returns whole lists even though AARE asks for 50 items at a time, so a larger library may fail to open. The test had three tracks.
+
+The Android encoder labels its colours with three zeros in the H.264 header. The decoder treats exactly that combination as limited-range BT.601. Eight flat colours recorded on this VM differed from their source by 1.3 levels out of 255 on average. Other unsupported labels are still refused.
+
+The Fossify session had no refused picture or dropped audio packet. Two earlier Auxio sessions dropped 1.4 and 6.7 seconds of sound because packets arrived faster than CE played them. Short gaps of 21 ms were already present in the sound received from Android. These are emulator measurements and say nothing about playback in a car.
+
+Cover art can push a track message to about 150 KB, above the 64 KiB limit described [above](#run-the-checks-without-a-display). CE then clears the playback state until the next report.
 
 ### Results with Android 9
 
@@ -172,6 +195,6 @@ With speech first, the original code selected a 16 kHz clock in the guest and th
 
 This is a controlled interoperability fixture. Use trusted media and only the local test peers or a disposable Android VM. The upstream guest core does not verify the phone's certificate chain. This setup cannot establish trust with a real phone.
 
-The decoder expects complete 800 × 480 Baseline access units in Annex B format with limited-range BT.601 colour. After a focus change it needs fresh SPS/PPS parameters, either separately or with the first IDR keyframe. It skips dependent pictures that arrive too early. The protocol acknowledges decoding or discarding a message before CE paints the screen. Acknowledgement rates alone cannot establish sustained 30 fps playback.
+The decoder expects complete 800 × 480 Baseline access units in Annex B format with limited-range BT.601 colour. It also accepts streams with no colour label or with the all-zero label seen on Android 11. After a focus change it needs fresh SPS/PPS parameters, either separately or with the first IDR keyframe. It skips dependent pictures that arrive too early. The protocol acknowledges decoding or discarding a message before CE paints the screen. Acknowledgement rates alone cannot establish sustained 30 fps playback.
 
 The [Google Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu) emulates the car side. Here the CE guest fills that role, so the lab supplies a phone-side test peer. Google Maps, voice recognition, actual calls, LG's radio, hardware decoding, the amplifier and camera priority remain untested. Keep the kernel, credentials, private captures and logs out of public commits.
