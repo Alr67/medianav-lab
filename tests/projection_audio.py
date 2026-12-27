@@ -11,9 +11,9 @@ import sys
 import tempfile
 
 from aa_phone import MEDIA, MIC, SPEECH, SYSTEM, Session, make_identity
-from aausb import prepare_guest
+from aausb import finish_projection, prepare_guest
 from aoa_peer import Phone
-from boot import expect_screen, insert_stick, rpc, tap, wait_ticks, wait_uart
+from boot import expect_screen, rpc, tap, wait_ticks, wait_uart
 from guest_io import pcm
 from projection import pictures, stall_microphone
 from run import ROOT, board_command, install_exit_handlers
@@ -171,9 +171,7 @@ def run(qemu, image, directory, *, volume=False):
                 session.goodbye()
             rpc(vm, "device_del", id="peer")
             wait_uart(log, b"LAB projection session -2\n" if i else b"LAB projection disconnect 1167\n", vm=vm)
-        wait_uart(log, b"LAB AAU attach stick\n", vm=vm)
-        insert_stick(vm, stick)
-        wait_uart(log, b"LAB projection OK\n", vm=vm)
+        finish_projection(vm, log, stick, 2)
         wait_ticks(vm, 300)
     samples = pcm(wav)
     if b"audio queue full" in log.read_bytes():

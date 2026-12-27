@@ -17,6 +17,7 @@ typedef char *LPSTR;
 #define TRUE 1
 #define FALSE 0
 #define INFINITE 0xffffffffUL
+#define WAIT_TIMEOUT 258
 #define WAVE_FORMAT_PCM 1
 #define WHDR_DONE 1
 #define WHDR_PREPARED 2
@@ -102,6 +103,7 @@ IMPORT DWORD GetLastError(void);
 IMPORT HANDLE RegisterDevice(LPCTSTR, DWORD, LPCTSTR, DWORD);
 IMPORT BOOL DeregisterDevice(HANDLE);
 IMPORT HANDLE CreateFileW(LPCTSTR, DWORD, DWORD, void *, DWORD, DWORD, HANDLE);
+IMPORT DWORD GetFileAttributesW(LPCTSTR);
 IMPORT BOOL CreateDirectoryW(LPCTSTR, void *);
 IMPORT BOOL RemoveDirectoryW(LPCTSTR);
 IMPORT BOOL CopyFileW(LPCTSTR, LPCTSTR, BOOL);

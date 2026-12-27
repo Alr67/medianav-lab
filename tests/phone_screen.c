@@ -39,7 +39,11 @@ static void screen(int index)
         text(315, 412, TITLE, "Retour au test", white);
         return;
     }
-    text(60, 140, CAPTION, reconnected ? "02    RECONNEXION USB" : "01    CONNEXION USB", accent);
+    if (reconnected) {
+        round_fill((LabRect){262, 19, 236, 54}, 14, slate);
+        text(289, 52, BUTTON, "Simuler la coupure", white);
+    }
+    text(60, 140, CAPTION, reconnected ? "RECONNEXION USB" : "CONNEXION USB", accent);
     text(58, 205, DISPLAY, played ? "Test terminé" :
          reconnected ? "De retour !" : "Prêt pour le test", white);
     text(60, 255, BODY, played ? "Bip envoyé au poste." :

@@ -14,9 +14,9 @@ import time
 
 from aa_phone import (INPUT, MEDIA, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK, SPEECH, Session,
                       decode_key, decode_touch, fields, make_identity)
-from aausb import prepare_guest
-from aoa_peer import Phone
-from boot import capture, insert_stick, rpc, tap, wait_ticks, wait_uart
+from aausb import finish_projection, prepare_guest
+from aoa_peer import Phone, phone_guest
+from boot import capture, rpc, tap, wait_ticks, wait_uart
 from guest_io import check_bursts
 from projection import check_audio_link
 from run import ROOT, board_command, install_exit_handlers
@@ -60,16 +60,18 @@ def allow_window_close(vm, log, check):
         watcher.join()
 
 
-def buttons(x, y, navigating):
+def buttons(x, y, navigating, reconnected):
     if 30 <= x < 245 and 19 <= y < 73:
         return "dashboard"
+    if reconnected and not navigating and 262 <= x < 498 and 19 <= y < 73:
+        return "unplug"
     if 360 <= y < 448:
         if navigating:
             return "back" if 30 <= x < 770 else None
         if 30 <= x < 382:
             return "sound"
         if 410 <= x < 770:
-            return "exit"
+            return "exit" if reconnected else "unplug"
     return None
 
 
@@ -77,7 +79,7 @@ class DemoPhone(Session):
     pressed = choice = held_key = None
     pending_tones = 0
     playing = False
-    navigating = False
+    navigating = reconnected = False
 
     def phone_key(self, report):
         code, down = decode_key(report)
@@ -117,9 +119,10 @@ class DemoPhone(Session):
                 continue
             action, x, y = decode_touch(message[3])
             if action == 0:
-                self.pressed = buttons(x, y, self.navigating)
+                self.pressed = buttons(x, y, self.navigating, self.reconnected)
             elif action == 1:
-                if self.pressed is not None and buttons(x, y, self.navigating) == self.pressed:
+                if (self.pressed is not None
+                        and buttons(x, y, self.navigating, self.reconnected) == self.pressed):
                     self.choice = self.pressed
                 self.pressed = None
 
@@ -184,104 +187,112 @@ def run(qemu, image, directory, display, check):
     wav = directory / "sound.wav"
     audio = "sdl" if display else "wav,path=" + str(wav).replace(",", ",,")
     command = board_command(qemu, kernel, disk, display, audio=audio, mic_tone=True)
-    with (Phone() as first, Phone("replug") as second, log.open("wb") as stream,
-          first.guest(command, directory, stream, second) as vm, allow_window_close(vm, log, check)):
-        for i, phone in enumerate((first, second)):
-            wait_uart(log, b"LAB AAU attach peer\n", count=i + 1, timeout=45, vm=vm)
-            rpc(vm, "device_add", **phone.device())
-            session = DemoPhone(phone, context)
-            session.connect()
-            session.open_input(PHONE_KEYS)
-            session.open_channel(PLAYBACK)
-            session.send(PLAYBACK, 0x8001, b"\x08\x01")  # Start stopped on each connection.
-            session.start_media(SPEECH)
-            session.start_media(MEDIA)
-            session.open_channel(MIC)
-            session.start_video()
-            session.send_video(frames[2 * i])
-            if check:
-                check_screen(vm, directory, 2 * i)
-                tap(vm, 200, 400)
-            completed = 0
-            resumed = False
-            while (choice := session.wait_button(check)) != "exit":
-                if choice == "dashboard":
-                    if check and (completed != 2 or resumed):
-                        raise RuntimeError("Unexpected dashboard request")
-                    session.focus(False)
-                    if check:
-                        wait_ticks(vm, 200)
-                        tap(vm, 136, 46)  # A repeated tap must leave the dashboard open.
-                        tap(vm, 300, 430)
-                        tap(vm, 400, 300)
-                        check_screen(vm, directory, "radio")
-                        tap(vm, 460, 430)
-                        check_screen(vm, directory, "stopped")
-                        for x, state in ((108, "playing"), (264, "paused"), (420, "playing")):
-                            tap(vm, x, 308)
-                            session.ping()
-                            wait_ticks(vm, 440)
-                            check_screen(vm, directory, state)
-                        tap(vm, 300, 430)
-                        check_screen(vm, directory, "radio")
-                        if i:
-                            tap(vm, 536, 46)
-                        else:
-                            tap(vm, 100, 430)
-                            check_screen(vm, directory, "home")
-                            tap(vm, 328, 306)
-                    session.expect_focus(True, unsolicited=True, interactive=not check)
-                    if check and session.navigating != (i == 0):
-                        raise RuntimeError("Unexpected navigation key state on resume")
-                    resumed = True
-                elif choice == "back":
-                    session.navigating = False
-                else:
-                    if check and completed >= 2:
-                        raise RuntimeError("Unexpected sound request")
-                    if completed:
-                        session.send_video(frames[2 * i])  # Clear the previous result on a repeat.
-                        if check:
-                            check_screen(vm, directory, 2 * i)
-                    closed = b"LAB projection microphone closed\n"
-                    count = log.read_bytes().count(closed)
-                    check_audio_link(session)
-                    session.microphone(False)
-                    wait_uart(log, closed, count=count + 1, vm=vm)
-                    session.ping()  # No microphone packets after close.
-                    completed += 1
-                index = 4 if session.navigating else 2 * i + (completed > 0)
-                session.send_video(frames[index])
+    sessions, goodbye = 0, False
+    with phone_guest(command, directory, log) as (vm, sock), allow_window_close(vm, log, check):
+        while not goodbye:
+            wait_uart(log, b"LAB AAU attach peer\n", count=sessions + 1, timeout=45, vm=vm)
+            picture = 2 if sessions else 0
+            with Phone(path=sock) as phone:
+                rpc(vm, "device_add", **phone.device())
+                session = DemoPhone(phone, context)
+                session.reconnected = sessions > 0
+                session.connect()
+                session.open_input(PHONE_KEYS)
+                session.open_channel(PLAYBACK)
+                session.send(PLAYBACK, 0x8001, b"\x08\x01")  # Start stopped on each connection.
+                session.start_media(SPEECH)
+                session.start_media(MEDIA)
+                session.open_channel(MIC)
+                session.start_video()
+                session.send_video(frames[picture])
                 if check:
-                    check_screen(vm, directory, index)
-                    if session.navigating:
-                        tap(vm, 400, 400)
-                    elif resumed:
-                        tap(vm, 600, 400)
-                    elif completed == 1:
-                        tap(vm, 200, 400)  # Reopen the microphone on the same connection.
+                    check_screen(vm, directory, picture)
+                    tap(vm, 200, 400)
+                completed = 0
+                resumed = False
+                while (choice := session.wait_button(check)) not in ("exit", "unplug"):
+                    if choice == "dashboard":
+                        if check and (completed != 2 or resumed):
+                            raise RuntimeError("Unexpected dashboard request")
+                        session.focus(False)
+                        if check:
+                            wait_ticks(vm, 200)
+                            tap(vm, 136, 46)  # A repeated tap must leave the dashboard open.
+                            tap(vm, 300, 430)
+                            tap(vm, 400, 300)
+                            check_screen(vm, directory, "radio")
+                            tap(vm, 460, 430)
+                            check_screen(vm, directory, "stopped")
+                            for x, state in ((108, "playing"), (264, "paused"), (420, "playing")):
+                                tap(vm, x, 308)
+                                session.ping()
+                                wait_ticks(vm, 440)
+                                check_screen(vm, directory, state)
+                            tap(vm, 300, 430)
+                            check_screen(vm, directory, "radio")
+                            if sessions:
+                                tap(vm, 536, 46)
+                            else:
+                                tap(vm, 100, 430)
+                                check_screen(vm, directory, "home")
+                                tap(vm, 328, 306)
+                        session.expect_focus(True, unsolicited=True, interactive=not check)
+                        if check and session.navigating != (sessions == 0):
+                            raise RuntimeError("Unexpected navigation key state on resume")
+                        resumed = True
+                    elif choice == "back":
+                        session.navigating = False
                     else:
-                        tap(vm, 136, 46)
-            if check and not resumed:
-                raise RuntimeError("The phone exited before the return from the dashboard")
-            if i:
-                session.goodbye()
-            rpc(vm, "device_del", id="peer")
-            wait_uart(log, b"LAB projection session -2\n" if i else b"LAB projection disconnect 1167\n", vm=vm)
-        wait_uart(log, b"LAB AAU attach stick\n", vm=vm)
-        insert_stick(vm, stick)
-        wait_uart(log, b"LAB projection OK\n", vm=vm)
+                        if check and completed >= 2:
+                            raise RuntimeError("Unexpected sound request")
+                        if completed:
+                            session.send_video(frames[picture])  # Clear the previous result on a repeat.
+                            if check:
+                                check_screen(vm, directory, picture)
+                        closed = b"LAB projection microphone closed\n"
+                        count = log.read_bytes().count(closed)
+                        check_audio_link(session)
+                        session.microphone(False)
+                        wait_uart(log, closed, count=count + 1, vm=vm)
+                        session.ping()  # No microphone packets after close.
+                        completed += 1
+                    index = 4 if session.navigating else picture + (completed > 0)
+                    session.send_video(frames[index])
+                    if check:
+                        check_screen(vm, directory, index)
+                        if session.navigating:
+                            tap(vm, 400, 400)
+                        elif resumed:
+                            # Unplug with each of the two buttons, then finish on the third session.
+                            tap(vm, *((380, 46) if sessions == 1 else (600, 400)))
+                        elif completed == 1:
+                            tap(vm, 200, 400)  # Reopen the microphone on the same connection.
+                        else:
+                            tap(vm, 136, 46)
+                if check and not resumed:
+                    raise RuntimeError("The phone exited before the return from the dashboard")
+                goodbye = choice == "exit"
+                if check and goodbye != (sessions == 2):
+                    raise RuntimeError(f"Unexpected end of session {sessions + 1}: {choice}")
+                if goodbye:
+                    session.goodbye()
+                rpc(vm, "device_del", id="peer")
+                wait_uart(log, b"LAB projection session -2\n" if goodbye else b"LAB projection disconnect 1167\n",
+                          count=1 if goodbye else sessions + 1, vm=vm)
+            sessions += 1
+        finish_projection(vm, log, stick, sessions)
         if check:
             tap(vm, 714, 46)
+            wait_uart(log, b"LAB projection released\n", vm=vm)
             wait_uart(log, b"LAB projection quit\n", vm=vm)
         else:
             print("Choose Quitter or close the QEMU window to finish.", flush=True)
             vm.wait()
     if not display:
-        check_bursts(wav, [(400, 500), (400, 500), (300, 80), (500, 80), (750, 80)] * 2)
+        check_bursts(wav, [(400, 500), (400, 500), (300, 80), (500, 80), (750, 80)] * sessions)
     if check:
         print("PASS: five projected screens, synthetic microphone, navigation, radio, media keys, "
-              "reconnect and USB handback")
+              f"{sessions - 1} reconnects and USB handback")
 
 
 if __name__ == "__main__":

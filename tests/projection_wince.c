@@ -7,6 +7,8 @@
 #include "video.h"
 #include "win.h"
 #include "ehci.h"
+#include <aausb.h>
+#include <wait.h>
 
 IMPORT BOOL PostMessageW(HWND, unsigned, unsigned, long);
 int audio_session_end(void);
@@ -21,7 +23,7 @@ static int retried, failed;
 static CRITICAL_SECTION ui;
 static HWAVEOUT outputs[3];
 static DWORD gain;
-static HANDLE wake;
+static HANDLE wake, closing, worker, controller, active;
 static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
 static unsigned short frames[2][AA_WIDTH * AA_HEIGHT];
 static int front, displayed, pressed, night;
@@ -60,8 +62,6 @@ int plat_usb_write(const uint8_t *data, size_t length)
     if (!sent) {
         /* A microphone packet or video ACK can detect the loss before ReadFile. */
         write_error = GetLastError();
-        if (write_error != ERROR_DEVICE_NOT_CONNECTED && write_error != ERROR_TIMEOUT)
-            failed = 1;
         port = NULL;
         return -1;
     }
@@ -89,7 +89,7 @@ static void show(enum View next)
         pending = (struct Controls){0};
     }
     LeaveCriticalSection(&ui);
-    if (!PostMessageW(window, LAB_FRAME, 0, 0))
+    if (!PostMessageW(window, LAB_FRAME, 0, 0) && WaitForSingleObject(closing, 0) != 0)
         failed = 1;
 }
 
@@ -132,6 +132,8 @@ static DWORD controls(void *unused)
 {
     (void)unused;
     while (WaitForSingleObject(wake, INFINITE) == 0) {
+        if (WaitForSingleObject(closing, 0) == 0)
+            return 0;
         /* Take the batch only after locking the session. Disconnect can
            then discard pending touches before the next phone connects. */
         core_lock();
@@ -333,10 +335,20 @@ void projection_tick(void)
     SetEvent(wake);
 }
 
-static BOOL session(HANDLE device)
+/* A stalled USB write can hold the core lock. Stop the driver without that lock,
+   serializing with window close so neither thread stops a released handle. */
+static BOOL release_port(void)
+{
+    EnterCriticalSection(&ui);
+    BOOL ok = !active || stop_accessory(active);
+    active = NULL;
+    LeaveCriticalSection(&ui);
+    return ok;
+}
+
+static BOOL session(HANDLE device, wait_state *state)
 {
     static BYTE input[EHCI_BULK_MAX];
-    BOOL ok = FALSE;
     DWORD error = 0;
     core_lock();
     write_error = 0;
@@ -364,16 +376,16 @@ static BOOL session(HANDLE device)
             break;
         }
         if (stop) {
-            ok = result == AA_BYE;
             NKDbgPrintfW(L"LAB projection session %d\n", result);
             break;
         }
     }
     if (error) {
-        /* Stop a stalled microphone write before trying to take the core lock. */
-        ok = error == ERROR_DEVICE_NOT_CONNECTED || (error == ERROR_TIMEOUT && stop_accessory(device));
+        if (error == ERROR_DEVICE_NOT_CONNECTED)
+            *state = (wait_state){0}; /* A replacement may already be plugged in. */
         NKDbgPrintfW(L"LAB projection disconnect %lu\n", error);
     }
+    BOOL ok = release_port();
     core_lock();
     port = NULL;
     plat_mic(0);
@@ -382,7 +394,56 @@ static BOOL session(HANDLE device)
     plat_show(0);
     ok = ok && !failed && !aa_damaged && !aa_mended;
     core_unlock();
-    return ok && (error != ERROR_TIMEOUT || wait_for_detach(device));
+    return ok;
+}
+
+static BOOL watch_port(HANDLE dev)
+{
+    wait_state state = {0};
+    int ready = 0, storage = 0;
+    DWORD status;
+    while ((status = WaitForSingleObject(closing, 250)) == WAIT_TIMEOUT) {
+        int plugged = accessory_attached(dev);
+        if (plugged < 0)
+            continue;
+        int stick = GetFileAttributesW(AAU_STICK) != (DWORD)-1;
+        /* The mount folder can appear before its marker is readable. */
+        if (!stick)
+            storage = 0;
+        else if (!storage && read_stick()) {
+            NKDbgPrintfW(L"LAB projection storage OK\n");
+            storage = 1;
+        }
+        int start = wait_step(&state, plugged, stick, GetTickCount());
+        int idle = !plugged && !stick && !state.used;
+        if (idle && !ready)
+            NKDbgPrintfW(L"LAB AAU attach peer\n");
+        ready = idle;
+        if (!start)
+            continue;
+        /* START clears the driver's stop flag. Serialize it with Quitter. */
+        EnterCriticalSection(&ui);
+        if (WaitForSingleObject(closing, 0) == 0) {
+            LeaveCriticalSection(&ui);
+            return TRUE;
+        }
+        BOOL started = start_accessory(dev);
+        if (started)
+            active = dev;
+        LeaveCriticalSection(&ui);
+        if (!started)
+            return FALSE;
+        NKDbgPrintfW(L"LAB projection connecting\n");
+        int result = connect_accessory(dev, 5000);
+        if (result != EHCI_OK) {
+            NKDbgPrintfW(L"LAB projection connect error %d\n", result);
+            if (!release_port())
+                return FALSE;
+        } else if (!session(dev, &state)) {
+            return FALSE;
+        }
+    }
+    return status == 0;
 }
 
 static void microphone(int event)
@@ -417,13 +478,13 @@ static DWORD run(void *unused)
     }
     audio_mic_event = microphone;
     audio_init();
-    BOOL ok = run_accessory(session) && run_accessory(session);
+    BOOL ok = with_accessory_driver(watch_port);
     video_close(decoder);
-    if (!ok || !check_stick()) {
+    if (!ok) {
         NKDbgPrintfW(L"LAB projection FAIL session or handback\n");
         return 1;
     }
-    NKDbgPrintfW(L"LAB projection OK\n");
+    NKDbgPrintfW(L"LAB projection released\n");
     return 0;
 }
 
@@ -435,11 +496,30 @@ int projection_start(void *hwnd)
     projection_volume();
     mutex = CreateMutexW(NULL, FALSE, NULL);
     wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!mutex || !wake)
+    closing = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!mutex || !wake || !closing)
         return 0;
-    HANDLE thread = CreateThread(NULL, 0, controls, NULL, 0, NULL);
-    if (!thread || !CloseHandle(thread))
+    controller = CreateThread(NULL, 0, controls, NULL, 0, NULL);
+    if (!controller)
         return 0;
-    thread = CreateThread(NULL, 0, run, NULL, 0, NULL);
-    return thread && CloseHandle(thread);
+    worker = CreateThread(NULL, 0, run, NULL, 0, NULL);
+    return worker != NULL;
+}
+
+void projection_stop(void)
+{
+    if (!controller)
+        return;
+    SetEvent(closing);
+    SetEvent(wake);
+    if (!release_port())
+        NKDbgPrintfW(L"LAB projection FAIL release\n");
+    if (worker) {
+        WaitForSingleObject(worker, INFINITE);
+        CloseHandle(worker);
+    }
+    WaitForSingleObject(controller, INFINITE);
+    CloseHandle(controller);
+    CloseHandle(wake);
+    CloseHandle(closing);
 }

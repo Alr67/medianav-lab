@@ -273,6 +273,7 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
     case WM_DESTROY:
 #ifdef LAB_PROJECTION
         KillTimer(hwnd, PROJECTION_TIMER);
+        projection_stop();
 #endif
 #ifdef LAB_GPS
         stop_gps(hwnd);

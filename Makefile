@@ -137,6 +137,7 @@ build/phone-core/aa.c build/phone-core/aa.h &: $(AA)/core/aa.c $(AA)/core/aa.h t
 	patch --batch --forward --fuzz=0 --reject-file=- -d $(@D) -p2 < $(filter %.patch,$^)
 
 build/projection.exe: $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
+                      $(AA)/platform/wince/wait.c $(AA)/platform/wince/wait.h \
                       projection/video.c projection/video.h projection/rgb565.c projection/rgb565.h \
                       projection/phone_media.c projection/phone_media.h \
                       tests/include/memory.h tests/include/stdio.h \

@@ -65,6 +65,13 @@ def prepare_guest(directory, image, program, *files):
     return kernel, disk, stick
 
 
+def finish_projection(vm, log, stick, sessions):
+    """The host chooses when to try storage. The dashboard keeps listening."""
+    wait_uart(log, b"LAB AAU attach peer\n", count=sessions + 1, vm=vm)
+    insert_stick(vm, stick)
+    wait_uart(log, b"LAB projection storage OK\n", vm=vm)
+
+
 def exchange(qemu, image, bridged):
     with tempfile.TemporaryDirectory(prefix="aausb-", dir=ROOT / "build") as temp:
         directory = Path(temp)

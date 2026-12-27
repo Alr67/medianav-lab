@@ -1,17 +1,60 @@
 # SPDX-License-Identifier: MIT
 """Check the AARE developer link without ADB, a phone or a ROM."""
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import select
 import socket
 import subprocess
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from aare_app import forward, relay
+from aare_app import forward, project, relay, sessions
 from aoa_peer import FRAME_MAX, Phone
 
 
 class AppLinkTests(unittest.TestCase):
+    def test_reconnect_checks_only_the_new_session(self):
+        discovery = b"LAB core service discovery\n"
+        picture = b"LAB projection decoded first picture\n"
+        with (tempfile.TemporaryDirectory() as tmp, patch("aare_app.Phone"), patch("aare_app.socket"),
+              patch("aare_app.rpc") as rpc, patch("aare_app.relay") as bridge):
+            log = Path(tmp) / "uart.log"
+            log.touch()
+            vm = Mock()
+            vm.poll.return_value = None
+
+            def attempt(number, trace, received=True):
+                def event(vm, command, **args):
+                    if command == "device_add":
+                        with log.open("ab") as uart:
+                            uart.write(b"LAB projection connecting\n" + trace)
+                rpc.side_effect = event
+                bridge.side_effect = [received]
+                return project(vm, log, "usb", "android", number)
+
+            self.assertEqual(attempt(1, b""), "unpaired")
+            self.assertEqual(attempt(2, discovery + picture), "projected")
+            self.assertEqual(attempt(3, b"", received=False), "offline")
+            self.assertEqual(rpc.call_args.args[1], "device_del")
+            self.assertEqual(attempt(4, discovery + picture), "projected")
+            self.assertEqual(attempt(5, discovery), "no_picture")
+            for i, error in enumerate((TimeoutError(), ConnectionResetError(), EOFError()), 6):
+                self.assertEqual(attempt(i, b"", error), "interrupted")
+                rpc.assert_called_with(vm, "device_del", id="peer")
+            self.assertEqual(attempt(9, discovery + picture), "projected")
+
+    def test_early_disconnect_after_projection_keeps_the_same_guest(self):
+        vm = Mock()
+        vm.poll.side_effect = [None, None, None, None, 0]
+        results = ["projected", "unpaired", "interrupted", "projected", "interrupted"]
+        with (patch("aare_app.wait_uart"), patch("aare_app.project", side_effect=results) as phone,
+              patch("aare_app.reconnect", return_value=True) as retry, patch("builtins.print") as output):
+            sessions(vm, "log", "usb", "android", "test fingerprint")
+        self.assertEqual([c.args[4] for c in phone.call_args_list], [1, 2, 3, 4, 5])
+        self.assertEqual(retry.call_count, 4)  # No prompt after closing CE.
+        self.assertNotIn("trust", str(output.call_args_list))
+
     def test_stream_and_detach(self):
         source = bytes(range(256)) * 137
         bridge, app = socket.socketpair()

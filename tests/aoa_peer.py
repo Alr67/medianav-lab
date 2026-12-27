@@ -10,10 +10,14 @@ A Phone serves one device attach: QEMU closes the socket on device_del, on a USB
 reset after bulk traffic started, or on a bad length. One thread may send while
 another receives.
 
+For any number of attaches, use phone_guest and connect a new Phone(path=...)
+before each device_add.
+
 Run as a script with QEMU and build/ehci.bin to check the bridge without CE.
 """
 
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import select
 import socket
@@ -29,12 +33,31 @@ from run import board_command, install_exit_handlers
 FRAME_MAX = 16384
 
 
+@contextmanager
+def phone_guest(command, directory, log):
+    # Keep the socket in the private guest directory and its name short enough for AF_UNIX.
+    path = os.path.relpath(directory / "phone.sock")
+    channel = "socket,id=phone,server=on,wait=off,path=" + path.replace(",", ",,")
+    with log.open("wb") as stream, qmp_guest(command + ["-chardev", channel], directory, stream) as vm:
+        yield vm, path
+
+
 class Phone:
-    def __init__(self, name="phone", *, small_buffer=False):
+    def __init__(self, name="phone", *, small_buffer=False, path=None):
         self.name = name
-        self.socket, self._qemu = socket.socketpair()  # unnamed AF_UNIX stream pair
-        if small_buffer:
-            self._qemu.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        if path is None:
+            self.socket, self._qemu = socket.socketpair()  # unnamed AF_UNIX stream pair
+            if small_buffer:
+                self._qemu.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        else:  # one client of a QEMU server chardev, which listens again after a hangup
+            if small_buffer:
+                raise ValueError("A small QEMU send buffer requires a socket pair")
+            self.socket, self._qemu = socket.socket(socket.AF_UNIX), None
+            try:
+                self.socket.connect(path)
+            except OSError:
+                self.socket.close()
+                raise
         self.socket.setblocking(False)
         self._received = bytearray()
 
@@ -43,7 +66,8 @@ class Phone:
 
     def __exit__(self, *exception):
         self.socket.close()
-        self._qemu.close()
+        if self._qemu:
+            self._qemu.close()
 
     @contextmanager
     def guest(self, command, directory, log, *reconnections):

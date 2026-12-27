@@ -12,9 +12,9 @@ import tempfile
 
 from aa_phone import (CONTROL, INPUT, MEDIA_KEYS, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK,
                       SENSOR, SPEECH, VIDEO, Session, fields, make_identity)
-from aausb import prepare_guest
+from aausb import finish_projection, prepare_guest
 from aoa_peer import Phone, expect_hangup
-from boot import button, expect_screen, insert_stick, release, rpc, rtc, tap, wait_ticks, wait_uart
+from boot import button, expect_screen, release, rpc, rtc, tap, wait_ticks, wait_uart
 import guest_io
 from run import ROOT, board_command, install_exit_handlers
 
@@ -437,6 +437,14 @@ def test_stalled_media(vm, directory, log, session, screens):
     print("Matched fresh keys before and after USB recovery without replaying expired ones", flush=True)
 
 
+def check_idle(vm, log, attempts):
+    # Stay attached for over 10 s, beyond both the settle delay and the old detach deadline.
+    for _ in range(5):
+        wait_ticks(vm, 2304)
+    if log.read_bytes().count(b"LAB projection connecting\n") != attempts:
+        raise RuntimeError("The dashboard retried a device that was still plugged in")
+
+
 def run(qemu, image, directory, loss):
     stalled = loss != "unplug"
     context = make_identity(directory)
@@ -449,8 +457,8 @@ def run(qemu, image, directory, loss):
     screens = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--projection"]))
     frames = pictures(directory)
     log = directory / "uart.log"
-    with (Phone(small_buffer=stalled) as phone, Phone("replug") as replug, log.open("wb") as stream,
-          phone.guest(command, directory, stream, replug) as vm):
+    with (Phone(small_buffer=stalled) as phone, Phone("replug") as replug, Phone("last") as last,
+          log.open("wb") as stream, phone.guest(command, directory, stream, replug, last) as vm):
         wait_uart(log, b"LAB AAU attach peer\n", timeout=45)
         rpc(vm, "device_add", **phone.device())
         session = Session(phone, context)
@@ -516,9 +524,7 @@ def run(qemu, image, directory, loss):
         tap(vm, 400, 300)
         expect_screen(vm, directory, "working radio control", screens["preset"])
         if stalled:
-            # Keep the cable attached past the 4 s driver setup delay.
-            for _ in range(2):
-                wait_ticks(vm, 2304)
+            check_idle(vm, log, 1)
             rpc(vm, "device_del", id="peer")
 
         wait_uart(log, b"LAB AAU attach peer\n", count=2)
@@ -541,13 +547,30 @@ def run(qemu, image, directory, loss):
         if not stalled:
             test_voice(vm, session, log)
         session.goodbye()
+        wait_uart(log, b"LAB projection session -2\n")
+        if not stalled:
+            check_idle(vm, log, 2)
         rpc(vm, "device_del", id="peer")
         expect_hangup(replug)
-        wait_uart(log, b"LAB projection session -2\n")
-        wait_uart(log, b"LAB AAU attach stick\n")
-        insert_stick(vm, stick)
-        wait_uart(log, b"LAB projection OK\n")
+        finish_projection(vm, log, stick, 2)
         expect_screen(vm, directory, "selected preset after goodbye", screens["preset"])
+        if not stalled:
+            check_idle(vm, log, 2)
+            rpc(vm, "device_del", id="lab-usb")
+            wait_uart(log, b"LAB AAU attach peer\n", count=4, vm=vm)
+            rpc(vm, "device_add", **last.device())
+            session = Session(last, context)
+            session.connect()
+            session.open_input()
+            session.start_video()
+            session.send_video(frames[0][0])
+            expect_screen(vm, directory, "projection after USB storage", frames[0][1])
+            session.focus(False)
+            expect_screen(vm, directory, "preset after USB storage", screens["connectedPreset"])
+            # Close while the driver is waiting for input from the connected phone.
+            tap(vm, 714, 46)
+            wait_uart(log, b"LAB projection released\n", vm=vm)
+            wait_uart(log, b"LAB projection quit\n", vm=vm)
     guest_io.check_speech(wav, count=2)
     if guest_io.sha256(stick) != before:
         raise RuntimeError("The read-only USB image changed")

@@ -2,8 +2,10 @@
 #pragma once
 #include <windows.h>
 
-typedef BOOL (*AccessorySession)(HANDLE);
-BOOL run_accessory(AccessorySession session);
+typedef BOOL (*AccessoryTask)(HANDLE);
+BOOL with_accessory_driver(AccessoryTask task);
+int accessory_attached(HANDLE device);
+BOOL start_accessory(HANDLE device);
+int connect_accessory(HANDLE device, DWORD timeout);
 BOOL stop_accessory(HANDLE device);
-BOOL wait_for_detach(HANDLE device);
-BOOL check_stick(void);
+BOOL read_stick(void);

@@ -12,9 +12,9 @@ import sys
 import tempfile
 
 from aa_phone import certificate
-from aausb import prepare_guest
+from aausb import finish_projection, prepare_guest
 from aoa_peer import Phone
-from boot import expect_screen, insert_stick, rpc, tap, wait_uart
+from boot import expect_screen, rpc, tap, wait_uart
 import guest_io
 from phone_demo import check_screen
 from run import ROOT, board_command, install_exit_handlers
@@ -121,9 +121,7 @@ def exercise(qemu, image, classpath, directory, *, refuse):
             else:
                 wait_uart(log, b"LAB projection disconnect 1167\n", vm=vm)
             expect_screen(vm, directory, "restored radio", screens["preset"])
-        wait_uart(log, b"LAB AAU attach stick\n", vm=vm)
-        insert_stick(vm, stick)
-        wait_uart(log, b"LAB projection OK\n", vm=vm)
+        finish_projection(vm, log, stick, 2)
     guest_io.check_speech(wav, count=2)
     if before != guest_io.sha256(stick):
         raise RuntimeError("The read-only USB image changed")
