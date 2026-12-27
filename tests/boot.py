@@ -65,15 +65,16 @@ def release(vm):
     ])
 
 
-def wait_ticks(vm, ticks):
+def rtc(vm):
     # This CE image runs the Au13xx RTC at 1024 Hz, including guest idle time.
-    def rtc():
-        value = rpc(vm, "human-monitor-command", **{"command-line": "xp /1wx 0x10900058"})
-        return int(value.split()[-1], 16)
+    value = rpc(vm, "human-monitor-command", **{"command-line": "xp /1wx 0x10900058"})
+    return int(value.split()[-1], 16)
 
-    start = rtc()
+
+def wait_ticks(vm, ticks):
+    start = rtc(vm)
     deadline = time.monotonic() + 5
-    while (rtc() - start) & 0xFFFFFFFF < ticks:
+    while (rtc(vm) - start) & 0xFFFFFFFF < ticks:
         if time.monotonic() >= deadline:
             raise TimeoutError("Guest RTC did not advance enough")
         time.sleep(0.01)

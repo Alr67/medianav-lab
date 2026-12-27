@@ -7,6 +7,12 @@
 +    AA_CH_MEDIA, AA_CH_SPEECH, AA_CH_SYSTEM, AA_CH_MIC, AA_CH_BT, AA_CH_PLAYBACK, AA_CH_COUNT
  };
 
+@@ -57,4 +57,5 @@
+    come on. aa_mic_data drops what the phone did not ask for. */
+ void plat_mic(int open);
++void plat_mic_request(void);  /* start sending from fresh input */
+ void plat_show(int projected);          /* 0: the user left Android Auto, sound goes on; aa_video_focus(1) returns */
+ uint64_t plat_time_us(void);
 --- a/core/aa.c
 +++ b/core/aa.c
 @@ -2,4 +2,5 @@
@@ -46,13 +52,28 @@
 +    pb_end(&w, svc);
 
      pb_string(&w, 2, "AndroidAutoHope");    /* make */
-@@ -565,4 +575,5 @@
+@@ -564,11 +574,15 @@
+         return send_video_focus(!st.native, 0);
      case MED_MIC_REQ:
+-        st.mic_open = (int)pb_get(b, n, 1, 0);
+-        mic_len = 0;
+-        mic_time = 0;
+-        plat_log("microphone %s", st.mic_open ? "open" : "closed");
+-        plat_mic(st.voice || st.mic_open);
 +        if (ch != AA_CH_MIC || !st.mic_channel) return 0;
-         st.mic_open = (int)pb_get(b, n, 1, 0);
-         mic_len = 0;
-         mic_time = 0;
-@@ -591,5 +602,19 @@
+         {
++            int open = microphone_requested(b, n);
+             BODY(w);
++            plat_log("microphone %s", open ? "open" : "closed");
++            if (open && !st.mic_open) {
++                mic_len = 0;
++                mic_time = 0;
++                plat_mic_request();
++            } else plat_mic(st.voice || open);
++            st.mic_open = open;
+             pb_varint(&w, 1, 0);    /* ok */
+             pb_varint(&w, 2, 0);    /* session */
+@@ -591,5 +605,19 @@
      if (ch == AA_CH_CONTROL) return control_msg(id, p, n);
      if (flags & F_CONTROL) {
 -        if (id == CTL_OPEN_REQ) {
@@ -73,7 +94,7 @@
 +
              plat_log("ch %d: opened", ch);
              return send_varint(ch, F_CONTROL, CTL_OPEN_RESP, 1, 0);
-@@ -599,6 +624,18 @@
+@@ -599,6 +627,18 @@
      }
      switch (ch) {
 +    case AA_CH_PLAYBACK:
@@ -93,13 +114,13 @@
 +        }
          break;
      case AA_CH_SENSOR:
-@@ -778,4 +815,5 @@
+@@ -778,4 +818,5 @@
      if (!(flags & F_LAST)) return 0;
      if (msg[ch].overflow) {
 +        if (ch == AA_CH_PLAYBACK) plat_playback(0);
          plat_log("ch %d: message dropped, incomplete or over %lu bytes", ch, (unsigned long)msg[ch].cap);
          /* The phone sends no more picture or sound until the last one is acknowledged. */
-@@ -954,4 +992,21 @@
+@@ -954,4 +995,21 @@
  }
 
 +void aa_phone_key(unsigned slot, int down)

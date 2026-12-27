@@ -47,6 +47,25 @@ int phone_bindings(const uint8_t *message, size_t size)
     return result < 0 ? -1 : keys;
 }
 
+int microphone_requested(const uint8_t *message, size_t size)
+{
+    pb_r r;
+    int open = 0;
+    pb_read(&r, message, size);
+    while (r.p < r.end) {
+        const uint8_t *field = r.p;
+        if (pb_next(&r) < 1 || r.field < 1 || r.field > 0x1fffffff)
+            return 0;
+        if (r.field == 1) {
+            /* Require one canonical open=true field, even when the request has other options. */
+            if (open || r.p - field != 2 || field[0] != 8 || field[1] != 1)
+                return 0;
+            open = 1;
+        }
+    }
+    return open;
+}
+
 unsigned media_playback(const uint8_t *message, size_t size)
 {
     pb_r r;

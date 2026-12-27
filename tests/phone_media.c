@@ -4,6 +4,7 @@
 
 #define BIND(data) phone_bindings((const uint8_t *)(data), sizeof(data) - 1)
 #define STATUS(data) media_playback((const uint8_t *)(data), sizeof(data) - 1)
+#define MIC(data) microphone_requested((const uint8_t *)(data), sizeof(data) - 1)
 
 int main(void)
 {
@@ -29,5 +30,15 @@ int main(void)
     assert(STATUS("\x08\x02\x12\x03X") == 0);
     assert(STATUS("\x08\x02\x00\x01") == 0);
     assert(STATUS("\x0a\x01\x02") == 0);
+    assert(MIC("\x08\x01"));
+    assert(MIC("\x08\x01\x10\x00\x18\x00\x20\x02"));  /* AARE */
+    assert(!MIC(""));
+    assert(!MIC("\x08\x00"));
+    assert(!MIC("\x08\x02"));
+    assert(!MIC("\x08\x01\x08\x00"));
+    assert(!MIC("\x08\x01\x08\x01"));
+    assert(!MIC("\x08\x81\x00"));
+    assert(!MIC("\x08\x01\x10"));
+    assert(!MIC("\x0a\x01\x01"));
     return 0;
 }

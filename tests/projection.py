@@ -14,7 +14,7 @@ from aa_phone import (CONTROL, INPUT, MEDIA_KEYS, MIC, NAVIGATION, PHONE_KEYS, P
                       SENSOR, SPEECH, VIDEO, Session, fields, make_identity)
 from aausb import prepare_guest
 from aoa_peer import Phone, expect_hangup
-from boot import button, expect_screen, insert_stick, release, rpc, tap, wait_ticks, wait_uart
+from boot import button, expect_screen, insert_stick, release, rpc, rtc, tap, wait_ticks, wait_uart
 import guest_io
 from run import ROOT, board_command, install_exit_handlers
 
@@ -236,6 +236,18 @@ def test_focus(vm, directory, session, frames, screens):
     expect_screen(vm, directory, "projection after manual retry", digest)
 
 
+def first_mic_frame(pcm):
+    """Recover the starting 48 kHz frame from the first pair, before the 4.096 s tag wrap."""
+    # Each 3072-frame tag covers three DMA chunks. Average a settled tone period in each.
+    tags = [round(sum(pcm[i:i + 32]) / (32 * 16)) for i in (32, 384, 736)]
+    offset = sum(tag != tags[0] for tag in tags)
+    if tags != [(tags[0] + (offset + i) // 3) % 64 for i in range(3)]:
+        raise RuntimeError(f"Unexpected microphone tags {tags}")
+    if abs(pcm[0]) > 1:
+        raise RuntimeError("The first microphone sample retained filter history")
+    return (3 * tags[0] + offset) * 1024
+
+
 def test_audio(session):
     session.start_media(SPEECH)
     session.open_channel(MIC)
@@ -245,6 +257,10 @@ def test_audio(session):
     samples = bytearray()
     start = None
     for pair in range(12):
+        if pair in (4, 8):  # Voice warmup must not interrupt an active stream.
+            session.send(CONTROL, 17, bytes((8, 1 if pair == 4 else 2)))
+        if pair == 6:
+            session.microphone(True)  # A repeated request must preserve the sample timeline.
         for size in (1020, 1022):
             message = session.expect(MIC, 0)
             timestamp, = struct.unpack_from(">Q", message)
@@ -257,6 +273,8 @@ def test_audio(session):
                                    f"got {len(message) - 8} at {timestamp - start} us")
             samples.extend(message[8:])
     pcm = struct.unpack(f"<{len(samples) // 2}h", samples)
+    if first_mic_frame(pcm) != 0:
+        raise RuntimeError("The cold microphone skipped its first input")
     period = pcm[32:64]
     if max(period) - min(period) < 4000:
         raise RuntimeError("Microphone tone missing")
@@ -278,15 +296,28 @@ def test_voice(vm, session, log):
         session.ping()  # Any intervening microphone data fails this reply.
         print(f"Matched no microphone data {when}", flush=True)
 
-    def listen():
+    def listen(*, warm=True):
         session.microphone(True)
+        ack = rtc(vm)
         first = session.expect(MIC, 0)
-        if len(first) != 1028 or not any(first[8:]):
-            raise RuntimeError("Expected the first half of a fresh microphone pair")
+        second = session.expect(MIC, 0)
+        if len(first) != 1028 or len(second) != 1030 or not any(first[8:]):
+            raise RuntimeError("Expected a complete microphone pair")
+        frame = first_mic_frame(struct.unpack("<1021h", first[8:] + second[8:]))
+        # Capture starts after the voice command. Even that earliest start must put
+        # the first sample after the acknowledgement, allowing for RTC quantization.
+        if warm and frame / 48000 < (((ack - started) & 0xFFFFFFFF) + 1) / 1024:
+            raise RuntimeError(f"Microphone frame {frame} may predate the request")
+        if not warm and frame:
+            raise RuntimeError(f"Expected fresh cold capture, got frame {frame}")
 
+    started = rtc(vm)
     session.send(CONTROL, 17, b"\x08\x01")  # Voice session starts.
     wait_uart(log, sound, count=starts + 1, vm=vm)
     quiet("during voice warmup")
+    session.send(MIC, 0x8005, b"\x08\x01\x08\x00")  # Conflicting open and close.
+    session.expect(MIC, 0x8006)
+    quiet("after a conflicting microphone request")
     listen()
     session.microphone(False)
     quiet("after microphone close during voice")
@@ -310,7 +341,7 @@ def test_voice(vm, session, log):
     session.send(CONTROL, 17, b"\x08\x02")
     wait_uart(log, closed, count=closes + 1, vm=vm)
     quiet("after voice end")
-    listen()
+    listen(warm=False)
     session.send(MIC, 9, control=True)
     session.ping(allow_mic=True)
     wait_uart(log, closed, count=closes + 2, vm=vm)
