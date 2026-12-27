@@ -23,6 +23,13 @@ static void check_channel(unsigned khz, const char *label)
 
 int main(void)
 {
+    unsigned char car[MICOM_SIZE] = {0};
+    assert(micom_flags(NULL, MICOM_SIZE) == -1 && micom_flags(car, MICOM_SIZE - 1) == -1);
+    assert(micom_flags(car, MICOM_SIZE) == 0);
+    car[0xb00] = 0xff;
+    assert(micom_flags(car, MICOM_SIZE) == (MICOM_LIGHTS | MICOM_IGNITION));
+    car[0xb00] = 2;
+    assert(micom_flags(car, MICOM_SIZE) == MICOM_LIGHTS);
     Radio radio;
     radio_reset(&radio);
     assert(radio_current(&radio)->khz == 88400);

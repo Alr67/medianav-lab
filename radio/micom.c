@@ -41,6 +41,16 @@ static void decode_field(char *dst, const unsigned char *src, unsigned length, u
     *dst = 0;
 }
 
+int micom_flags(const volatile unsigned char *map, unsigned size)
+{
+    if (!map || size != MICOM_SIZE)
+        return -1;
+    unsigned char flags = map[0xb00];
+    if (map[0xb00] != flags)
+        return -1;
+    return flags & (MICOM_LIGHTS | MICOM_IGNITION);
+}
+
 enum MicomResult micom_decode(RadioStation *out, const volatile unsigned char *map, unsigned size)
 {
     out->khz = 0;

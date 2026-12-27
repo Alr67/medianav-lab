@@ -90,6 +90,10 @@ IMPORT int GetExitCodeProcess(Handle, unsigned *);
 IMPORT int CloseHandle(Handle);
 IMPORT unsigned SetTimer(Handle, unsigned, unsigned, void *);
 IMPORT int KillTimer(Handle, unsigned);
+#ifdef LAB_APPMAIN
+IMPORT Handle FindWindowW(const wchar_t *, const wchar_t *);
+IMPORT unsigned GetModuleFileNameW(Handle, wchar_t *, unsigned);
+#endif
 IMPORT void NKDbgPrintfW(const wchar_t *, ...);
 
 enum {
@@ -109,14 +113,29 @@ static unsigned short *pixels;
 static int poll_radio(void)
 {
     const RadioStation *last = lab_radio();
+#ifndef LAB_APPMAIN
     if (!last)
         return 0;
+#endif
     RadioStation station = {0};
-    if (micom_radio_read(&station) == MICOM_RETRY)
-        return 0;
+    int flags, changed = 0;
+    enum MicomResult result = micom_radio_read(&station, &flags);
+#ifdef LAB_APPMAIN
+    static int previous = -1;
+    if (flags >= 0 && flags != previous) {
+        previous = flags;
+        changed = lab_set_lights(!!(flags & MICOM_LIGHTS));
+        NKDbgPrintfW(L"LAB AppMain lights=%d ignition=%d\n", !!(flags & MICOM_LIGHTS),
+                     !!(flags & MICOM_IGNITION));
+        if (changed && window)
+            projection_night(lab_night());
+    }
+#endif
+    if (!last || result == MICOM_RETRY)
+        return changed;
     if (station.khz == last->khz && !memcmp(station.ps, last->ps, sizeof station.ps) &&
         !memcmp(station.text, last->text, sizeof station.text))
-        return 0;
+        return changed;
     lab_set_radio(&station);
     return 1;
 }
@@ -197,6 +216,18 @@ static enum LabPlayer play(Handle hwnd, enum LabAction action)
 static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lparam)
 {
     switch (message) {
+#ifdef LAB_APPMAIN
+    case 0x8064:
+        NKDbgPrintfW(L"LAB AppMain 0x8064 w=%08X l=%08X\n", wparam, (unsigned)lparam);
+        if ((wparam & 0xffff) == 0x0300) {
+            lab_micom_event(wparam >> 16, (unsigned)lparam);
+            if (window && !projection_draw(pixels)) {
+                lab_draw(pixels);
+                InvalidateRect(hwnd, NULL, 0);
+            }
+        }
+        return 0;
+#endif
     case WM_PAINT: {
         Paint paint;
         Handle dc = BeginPaint(hwnd, &paint);
@@ -330,7 +361,11 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
 
 int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
 {
+#ifdef LAB_APPMAIN
+    static const wchar_t name[] = L"AppMain";
+#else
     static const wchar_t name[] = L"MediaNav Lab";
+#endif
     static const BitmapInfo info = {
         .size = 40, .width = WIDTH, .height = -HEIGHT,
         .planes = 1, .bit_count = 16, .compression = BI_BITFIELDS,
@@ -358,6 +393,9 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
     lab_reset();
 #ifdef LAB_MICOM_RADIO
     lab_set_radio(&(RadioStation){0});
+#ifdef LAB_APPMAIN
+    poll_radio();
+#endif
 #endif
 #ifdef LAB_PROJECTION
     lab_set_phone(LAB_PHONE_UNPLUGGED, 0, LAB_UNREPORTED);
@@ -376,6 +414,19 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
     if (!window)
         goto cleanup;
 #ifdef LAB_MICOM_RADIO
+#ifdef LAB_APPMAIN
+    wchar_t path[260];
+    unsigned length = GetModuleFileNameW(NULL, path, 260);
+    if (!length || length >= 260 || FindWindowW(name, NULL) != window) {
+        NKDbgPrintfW(L"LAB AppMain FAIL identity\n");
+        DestroyWindow(window);
+        goto cleanup;
+    }
+    NKDbgPrintfW(L"LAB AppMain path=%s\n", path);
+    NKDbgPrintfW(L"LAB AppMain manager=%d camera=%d\n",
+                  !!FindWindowW(L"MGRMCM", NULL), !!FindWindowW(L"RVC WND", NULL));
+    NKDbgPrintfW(L"LAB AppMain window ready\n");
+#endif
     if (!SetTimer(window, RADIO_TIMER, 500, NULL)) {
         DestroyWindow(window);
         goto cleanup;

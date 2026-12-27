@@ -185,7 +185,7 @@ The original `MicomManager.exe` ran in Windows CE while a script played the MICO
 | Ignition and lights bits | Both changed with their notifications |
 | `DRIVE` on and off | Configuration bytes `0xE8` and `0x00` gave the results described above |
 
-The private emulator build also had stand-ins for the NOR flash and the camera video decoder. Climate, temperature and parking messages were not checked, because `AppMain.exe` was not running.
+The private emulator build also had stand-ins for the NOR flash and the camera video decoder. The initial run omitted AppMain. A [second test with the replacement dashboard](appmain.md) checked ignition, illumination and both valid and unavailable temperature notifications. Climate and parking messages remain unverified.
 
 ## What to verify next
 

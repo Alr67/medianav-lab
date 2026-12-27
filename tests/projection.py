@@ -96,7 +96,7 @@ def swipe(vm, session):
 def expect_night(session, enabled, subscribe=False):
     if subscribe:
         session.open_channel(SENSOR)
-        session.send(SENSOR, 0x8001, b"\x08\x0a")
+        session.send(SENSOR, 0x8001, b"\x08\x0a\x10\x64")
         if fields(session.expect(SENSOR, 0x8002)).get(1) != 0:
             raise RuntimeError("The head unit rejected the night sensor")
     if fields(fields(session.expect(SENSOR, 0x8003))[10]).get(1) != enabled:

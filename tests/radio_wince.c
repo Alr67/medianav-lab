@@ -21,7 +21,7 @@ static int exercise(BYTE *map)
     memcpy(map + 0xa97, "Rivage  ", 8);
     static const char message[] = "Le journal de la r\x82gion";
     memcpy(map + 0xaa3, message, sizeof message);
-    if (micom_radio_read(&station) != MICOM_FM || station.khz != 103200 ||
+    if (micom_radio_read(&station, NULL) != MICOM_FM || station.khz != 103200 ||
         memcmp(station.ps, "Rivage", 7) ||
         memcmp(station.text, "Le journal de la région", sizeof "Le journal de la région"))
         return 3;
@@ -34,7 +34,7 @@ static int exercise(BYTE *map)
     Sleep(3200);
 
     map[0xa8c] = 0;
-    if (micom_radio_read(&station) != MICOM_FM || station.khz != 103200 ||
+    if (micom_radio_read(&station, NULL) != MICOM_FM || station.khz != 103200 ||
         station.ps[0] || station.text[0] || map[0xa97] != 'R')
         return 4;
     NKDbgPrintfW(L"LAB RADIO fallback\n");
@@ -49,7 +49,7 @@ static int exercise(BYTE *map)
     Sleep(3200);
 
     map[4] = 1;
-    if (micom_radio_read(&station) != MICOM_UNAVAILABLE || station.khz)
+    if (micom_radio_read(&station, NULL) != MICOM_UNAVAILABLE || station.khz)
         return 5;
     map[4] = 0;
     return 0;
@@ -58,7 +58,7 @@ static int exercise(BYTE *map)
 static int check(void)
 {
     RadioStation station;
-    if (micom_radio_read(&station) != MICOM_UNAVAILABLE || station.khz)
+    if (micom_radio_read(&station, NULL) != MICOM_UNAVAILABLE || station.khz)
         return 1;
     HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
                                         0, MICOM_SIZE, L"MgrMcmShm");
@@ -70,7 +70,7 @@ static int check(void)
     if (mapping)
         CloseHandle(mapping);
     Sleep(200); /* Let any in-flight dashboard poll release its read handle. */
-    if (micom_radio_read(&station) != MICOM_UNAVAILABLE || station.khz || station.ps[0] || station.text[0])
+    if (micom_radio_read(&station, NULL) != MICOM_UNAVAILABLE || station.khz || station.ps[0] || station.text[0])
         return 6;
     return result;
 }

@@ -224,6 +224,15 @@ int projection_draw(unsigned short *pixels)
 {
     EnterCriticalSection(&ui);
     displayed = view == PROJECTED;
+#ifdef LAB_APPMAIN
+    static int projected;
+    if (displayed)
+        projected = 1;
+    else if (projected && link == LAB_PHONE_UNPLUGGED) {
+        projected = 0;
+        lab_show_radio();
+    }
+#endif
     if (displayed)
         memcpy(pixels, frames[front], sizeof(frames[front]));
     else

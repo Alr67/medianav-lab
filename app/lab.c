@@ -56,6 +56,14 @@ static struct {
     LabPosition position;
     Radio radio;
     int volume, unmuted, playing, daylight, mkv;
+#ifdef LAB_APPMAIN
+    int lights; /* 0 while unknown, then 1 + on. */
+    struct {
+        int seen;
+        unsigned code, value, temperature;
+        int has_temperature;
+    } micom;
+#endif
 } state;
 static const Palette *p;
 
@@ -70,7 +78,37 @@ void lab_reset(void)
     lab_set_phone(LAB_NO_PHONE, 0, LAB_UNREPORTED);
     state.gps = LAB_GPS_OFF;
     state.mkv = 0;
+#ifdef LAB_APPMAIN
+    state.lights = state.micom.seen = state.micom.has_temperature = 0;
+#endif
 }
+
+#ifdef LAB_APPMAIN
+void lab_micom_event(unsigned code, unsigned value)
+{
+    state.micom.seen = 1;
+    state.micom.code = code;
+    state.micom.value = value;
+    if (code == 0xc9) {
+        state.micom.has_temperature = 1;
+        state.micom.temperature = value;
+    }
+}
+
+int lab_set_lights(int on)
+{
+    if (on < 0 || state.lights == 1 + !!on)
+        return 0;
+    state.lights = 1 + !!on;
+    state.daylight = !on;
+    return 1;
+}
+
+void lab_show_radio(void)
+{
+    state.page = RADIO;
+}
+#endif
 
 void lab_set_player(enum LabPlayer player)
 {
@@ -149,7 +187,8 @@ int lab_night(void)
     return !state.daylight;
 }
 
-int lab_control(int index, LabControl *control)
+/* Takes an action number; lab_control() takes a position in the list on screen. */
+static int find_control(int index, LabControl *control)
 {
     if (index >= GO_HOME && index <= GO_DISPLAY) {
         *control = (LabControl){{30 + 188 * index, 397, 176, 54}, pages[index],
@@ -176,6 +215,14 @@ int lab_control(int index, LabControl *control)
         action = index - first_page_action();
         switch (state.page) {
         case HOME:
+#ifdef LAB_APPMAIN
+            if (action == 0)
+                *control = (LabControl){{24, 94, 368, 220}, "Radio FM", -1};
+            else if (action == 1 && phones[state.phone].action)
+                *control = (LabControl){{408, 94, 368, 220}, "Android Auto", -1};
+            else
+                return 0;
+#else
             if (action == 0)
                 *control = (LabControl){{46, 276, 175, 63}, "Voir la radio", -1};
             else if (action == 1 && (state.phone_keys & NAVIGATION_KEY))
@@ -184,6 +231,7 @@ int lab_control(int index, LabControl *control)
                 *control = (LabControl){{235, 276, 188, 63}, "Position GPS", -1};
             else
                 return 0;
+#endif
             break;
         case POSITION:
             if (action != 0)
@@ -215,6 +263,10 @@ int lab_control(int index, LabControl *control)
                                     state.playing ? "Pause démo" : "Lire la démo", -1};
             break;
         case DISPLAY_SETTINGS:
+#ifdef LAB_APPMAIN
+            if (state.lights)
+                return 0;
+#endif
             if (action >= 2)
                 return 0;
             *control = (LabControl){{46 + action * 139, 276, 129, 63}, action ? "Jour" : "Nuit",
@@ -227,10 +279,31 @@ int lab_control(int index, LabControl *control)
     return 1;
 }
 
+static int action_at(int index)
+{
+#ifdef LAB_APPMAIN
+    /* Home has no volume panel, so the side and mute actions leave the list. */
+    if (state.page == HOME && index >= SIDE_LEFT) {
+        if (index > PHONE) /* At most Quit, Resume and two tiles. */
+            return -1;
+        index += 2;
+        if (state.connected && index >= mute_index())
+            ++index;
+    }
+#endif
+    return index;
+}
+
+int lab_control(int index, LabControl *control)
+{
+    return find_control(action_at(index), control);
+}
+
 enum LabAction lab_tap(int x, int y)
 {
     LabControl control;
-    for (int action = 0; lab_control(action, &control); action++) {
+    for (int index = 0; lab_control(index, &control); index++) {
+        const int action = action_at(index);
         const LabRect r = control.bounds;
         if (x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height)
             continue;
@@ -251,6 +324,10 @@ enum LabAction lab_tap(int x, int y)
             state.volume += state.volume < 10;
         else if (action == mute_index() && state.connected)
             state.volume = state.volume ? 0 : state.unmuted;
+#ifdef LAB_APPMAIN
+        else if (state.page == HOME && action != first_page_action())
+            return phones[state.phone].action;
+#endif
         else if (state.page == HOME) {
             if (action == first_page_action())
                 state.page = RADIO;
@@ -370,7 +447,7 @@ static void header(void)
         text(225, 68, BUTTON, status->status, phone_color());
         if (status->action) {
             LabControl phone;
-            lab_control(PHONE, &phone);
+            find_control(PHONE, &phone);
             round_fill(phone.bounds, 12, p->accent);
             text(456, 52, BUTTON, phone.label, p->on_accent);
             icon(RIGHT, 606, 46, p->on_accent);
@@ -382,7 +459,7 @@ static void header(void)
         text(499, 51, CAPTION, state.player ? "DÉMO AVEC USB" : "DÉMO SANS SON", p->accent);
     }
     LabControl quit;
-    lab_control(QUIT, &quit);
+    find_control(QUIT, &quit);
     round_fill(quit.bounds, 11, p->raised);
     line(673, 40, 685, 52, 2, p->ink);
     line(673, 52, 685, 40, 2, p->ink);
@@ -604,6 +681,13 @@ static void primary(void)
     case DISPLAY_SETTINGS:
         text(46, 128, CAPTION, "AFFICHAGE", p->accent);
         text(46, 192, DISPLAY, "Apparence", p->ink);
+#ifdef LAB_APPMAIN
+        if (state.lights) {
+            text(47, 229, BODY, "Automatique, selon les feux.", p->low);
+            text(47, 314, BUTTON, state.lights == 2 ? "Feux allumés, thème nuit" :
+                                                      "Feux éteints, thème jour", p->ink);
+        } else
+#endif
         text(47, 229, BODY, "Choisissez le thème de la démo.", p->low);
         round_fill((LabRect){408, 155, 62, 62}, 16, p->tint);
         icon(SUN, 439, 186, p->accent);
@@ -611,7 +695,7 @@ static void primary(void)
     default:
         break;
     }
-    for (int i = first_page_action(); lab_control(i, &control); i++)
+    for (int i = first_page_action(); find_control(i, &control); i++)
         action_button(i, control);
 }
 
@@ -625,7 +709,7 @@ static void side_panel(void)
         text(536, 172, TITLE, state.mkv ? "video.mkv" : "video.avi", p->ink);
         text(536, 246, BODY, "Choisissez le format", p->low);
         for (int i = SIDE_LEFT; i <= SIDE_RIGHT; i++) {
-            lab_control(i, &control);
+            find_control(i, &control);
             LabRect r = control.bounds;
             round_fill(r, 11, control.selected ? p->accent : p->raised);
             text(r.x + 36, r.y + 38, BUTTON, control.label, control.selected ? p->on_accent : p->ink);
@@ -638,7 +722,7 @@ static void side_panel(void)
     text(536, 215, DISPLAY, number, p->ink);
     text(597, 215, BODY, "/ 10", p->low);
     if (state.connected) {
-        lab_control(mute_index(), &control);
+        find_control(mute_index(), &control);
         round_fill(control.bounds, 11, state.volume ? p->raised : p->accent);
         text(668, 201, BUTTON, control.label, state.volume ? p->ink : p->on_accent);
     } else {
@@ -650,7 +734,7 @@ static void side_panel(void)
                    i < state.volume ? p->accent : p->edge);
     }
     for (int i = SIDE_LEFT; i <= SIDE_RIGHT; i++) {
-        lab_control(i, &control);
+        find_control(i, &control);
         LabRect r = control.bounds;
         int cx = r.x + r.width / 2, cy = r.y + r.height / 2;
         Color ink = i == SIDE_LEFT ? (state.volume ? p->ink : p->low)
@@ -661,6 +745,83 @@ static void side_panel(void)
             line(cx, cy - 8, cx, cy + 8, 3, ink);
     }
 }
+
+#ifdef LAB_APPMAIN
+static void tile(int x, const char *title, const char *hint, const char *button)
+{
+    panel((LabRect){x, 94, 368, 220});
+    round_fill((LabRect){x + 24, 114, 58, 58}, 16, p->tint);
+    text(x + 23, 221, DISPLAY, title, p->ink);
+    text(x + 25, 252, BODY, hint, p->low);
+    if (button) {
+        round_fill((LabRect){x + 20, 268, 328, 34}, 12, p->accent);
+        text(x + 36, 291, BUTTON, button, p->on_accent);
+        icon(RIGHT, x + 326, 285, p->on_accent);
+    }
+}
+
+static void hexadecimal(char *dst, unsigned value, int width)
+{
+    while (width) {
+        dst[--width] = "0123456789ABCDEF"[value & 15];
+        value >>= 4;
+    }
+}
+
+static void notification(void)
+{
+    panel((LabRect){24, 324, 752, 59});
+    text(44, 347, CAPTION, "NOTIFICATION MICOM", p->accent);
+    if (state.lights) {
+        text(612, 347, CAPTION, "MODE AUTO", p->accent);
+        text(612, 371, BUTTON, state.lights == 2 ? "Thème nuit" : "Thème jour", p->ink);
+    }
+    if (!state.micom.seen) {
+        text(44, 371, BODY, "Aucune notification reçue.", p->low);
+        return;
+    }
+    char code[] = "0x8064  code 0x0000";
+    char value[] = "valeur 0x00000000";
+    int width = state.micom.code > 0xff ? 4 : 2;
+    hexadecimal(code + 15, state.micom.code, width);
+    code[15 + width] = 0;
+    hexadecimal(value + 9, state.micom.value, 8);
+    text(44, 371, BODY, code, p->ink);
+    text(262, 371, BODY, value, p->low);
+    if (!state.micom.has_temperature)
+        return;
+    text(428, 347, CAPTION, "TEMPÉRATURE", p->accent);
+    /* The unit is the low byte, the signed temperature is above it. */
+    int temperature = (int)state.micom.temperature >> 8;
+    if (temperature == 0x1a2) {
+        text(428, 371, BUTTON, "Indisponible", p->ink);
+        return;
+    }
+    char digits_end[12] = "";
+    const char *label = number(digits_end + 11, temperature);
+    text(428, 371, BUTTON, label, p->ink);
+    int x = 428 + text_width(BUTTON, label);
+    disk(x + 8, 361, 3, p->ink); /* The font has no degree sign. */
+    disk(x + 8, 361, 1, p->surface);
+    text(x + 15, 371, BUTTON, (state.micom.temperature & 255) == 2 ? "F" : "C", p->ink);
+}
+
+static void home(void)
+{
+    /* Without a projection adapter there is no phone to report. */
+    const struct PhoneStatus *phone = &phones[state.phone ? state.phone : LAB_PHONE_UNPLUGGED];
+    tile(24, "Radio FM", state.radio.preset < 0 ? "Station du poste, en lecture seule." :
+                                                   "Démo des stations, sans le son.", "Voir la radio");
+    icon(RECEIVER, 77, 143, p->accent);
+    tile(408, "Android Auto", phone->hint, phone->action ? phone->button : 0);
+    round_fill((LabRect){450, 128, 18, 30}, 4, p->accent);
+    round_fill((LabRect){452, 132, 14, 21}, 2, p->tint);
+    Color color = state.phone ? phone_color() : p->low;
+    disk(507, 143, 4, color);
+    text(520, 149, BUTTON, phone->status, color);
+    notification();
+}
+#endif
 
 static void navigation(void)
 {
@@ -682,6 +843,13 @@ void lab_draw(unsigned short *pixels)
     raster_begin(pixels);
     fill((LabRect){0, 0, LAB_WIDTH, LAB_HEIGHT}, p->base);
     header();
+#ifdef LAB_APPMAIN
+    if (state.page == HOME) {
+        home();
+        navigation();
+        return;
+    }
+#endif
     primary();
     side_panel();
     navigation();

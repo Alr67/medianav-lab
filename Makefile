@@ -22,7 +22,8 @@ EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl \
         wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo test-aare \
         demo-aare-app wince-radio test-radio
-test: build/ui-test build/rgb565-test build/radio-test
+test: build/ui-test build/rgb565-test build/radio-test build/appmain-ui-test
+	./build/appmain-ui-test
 	./build/ui-test
 	./build/radio-test
 	./build/rgb565-test
@@ -33,6 +34,9 @@ build build/web:
 
 build/ui-test: $(APP) $(HEADERS) tests/ui.c | build
 	$(CC) $(CFLAGS_LAB) $(APP) tests/ui.c -o $@
+
+build/appmain-ui-test: $(APP) $(HEADERS) tests/appmain_ui.c | build
+	$(CC) $(CFLAGS_LAB) -DLAB_APPMAIN $(filter %.c,$^) -o $@
 
 MICOM_RADIO := radio/micom.c radio/micom.h radio/radio.h
 build/radio-test: $(MICOM_RADIO) radio/radio.c tests/radio.c | build
@@ -88,9 +92,9 @@ build/gps-check.exe build/medianav-gps.exe: CFLAGS_LAB += -Igps -I$(MINMEA) -Ipl
 build/gps-check.exe build/medianav-gps.exe: CE_LDFLAGS += -Wl,--gc-sections
 
 build/medianav.exe build/medianav-gps.exe build/medianav-radio.exe: $(APP) $(HEADERS) platform/wince/main.c build/libdriver.a
-build/medianav-radio.exe build/radio-check.exe: $(MICOM_RADIO) platform/wince/micom_radio.c platform/wince/micom_radio.h \
+build/medianav-radio.exe build/radio-check.exe build/rt/AppMain.exe: $(MICOM_RADIO) platform/wince/micom_radio.c platform/wince/micom_radio.h \
                                              platform/wince/include/windows.h platform/wince/include/string.h build/libdriver.a
-build/medianav-radio.exe: CFLAGS_LAB += -DLAB_MICOM_RADIO
+build/medianav-radio.exe build/rt/AppMain.exe: CFLAGS_LAB += -DLAB_MICOM_RADIO
 build/radio-check.exe: tests/radio_wince.c
 build/radio-check.exe: CFLAGS_LAB += -Iplatform/wince
 build/storage-check.exe: tests/storage_wince.c
@@ -147,7 +151,9 @@ build/phone-core/aa.c build/phone-core/aa.h &: $(AA)/core/aa.c $(AA)/core/aa.h t
 	cp $(filter %.c %.h,$^) $(@D)
 	patch --batch --forward --fuzz=0 --reject-file=- -d $(@D) -p2 < $(filter %.patch,$^)
 
-build/projection.exe build/rt/projection.exe: $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
+RT_APPS := build/rt/projection.exe build/rt/AppMain.exe
+PROJECTION_APPS := build/projection.exe $(RT_APPS)
+$(PROJECTION_APPS): $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
                       $(AA)/platform/wince/wait.c $(AA)/platform/wince/wait.h \
                       projection/video.c projection/video.h projection/rgb565.c projection/rgb565.h \
                       projection/phone_media.h \
@@ -158,12 +164,12 @@ build/projection.exe build/rt/projection.exe: $(APP) $(HEADERS) platform/wince/m
                       build/bearssl/libbearssl.a build/libwave.a
 build/projection.exe: projection/phone_media.c build/phone-core/aa.c build/phone-core/aa.h $(AA)/core/pb.c
 build/projection.exe: CFLAGS_LAB += -Ibuild/phone-core
-build/projection.exe build/rt/projection.exe: CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -I$(AA)/core -I$(AA)/platform/windows \
+$(PROJECTION_APPS): CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -I$(AA)/core -I$(AA)/platform/windows \
                                    -I$(BEARSSL)/inc -I$(H264BSD)/src -fno-strict-aliasing -ffunction-sections -fdata-sections
-build/projection.exe build/rt/projection.exe: CE_LDFLAGS += -Wl,--gc-sections
+$(PROJECTION_APPS): CE_LDFLAGS += -Wl,--gc-sections
 
 build/medianav.exe build/medianav-gps.exe build/medianav-radio.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
-build/duplex-check.exe build/aausb-check.exe build/gps-check.exe build/projection.exe build/rt/projection.exe build/radio-check.exe: build/libcoredll.a Makefile
+build/duplex-check.exe build/aausb-check.exe build/gps-check.exe $(PROJECTION_APPS) build/radio-check.exe: build/libcoredll.a Makefile
 	$(CE_CC) $(filter %.c %.o %.a,$^) -Wl,-e,WinMain,--no-insert-timestamp $(CE_LDFLAGS) -o $@
 
 test-wince: wince web
@@ -304,12 +310,12 @@ include projection/rt.mk
 
 .PHONY: wince-rt demo-rt test-rt test-rt-aare probe-rt
 wince-rt: build/rt/projection.exe build/rt/rtaausb.dll
-build/rt/projection.exe: projection/rt_session.c projection/rt_session.h projection/rt_driver.h \
+$(RT_APPS): projection/rt_session.c projection/rt_session.h projection/rt_driver.h \
                         tests/accessory_wince.c tests/accessory_wince.h $(AA)/core/aa.h \
                         $(RT)/drivers/au1300/aausb.h $(RT)/drivers/au1300/ehci.h \
                         tests/include/wincrypt.h tests/include/winioctl.h platform/wince/include/windows.h \
                         $(RT_LIBS)
-build/rt/projection.exe: private CFLAGS_LAB += -DLAB_RT -Itests/include -I$(RT)/drivers/au1300 \
+$(RT_APPS): private CFLAGS_LAB += -DLAB_RT -Itests/include -I$(RT)/drivers/au1300 \
                         -isystem $(AA)/platform/wince $(RT_INCLUDES)
 
 demo-rt test-rt: wince-rt build/phone.h264
@@ -331,3 +337,11 @@ test-rt-aare: wince-rt build/phone.h264 web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	bash tests/aare/build.sh "$(AARE)"
 	PYTHONPATH=rom $(PYTHON) -B tests/aare_projection.py "$(QEMU)" "$(IMAGE)" "$$(cat build/aare/classpath.txt)" --rt
+
+.PHONY: wince-appmain test-appmain
+wince-appmain: build/rt/AppMain.exe build/rt/rtaausb.dll
+build/rt/AppMain.exe: private CFLAGS_LAB += -DLAB_APPMAIN
+
+test-appmain: wince-appmain
+	@test -n "$(IMAGE)" && test -n "$(SIM)" || { echo "Set IMAGE and SIM to the private CE kernel and MICOM fixture" >&2; exit 1; }
+	PYTHONPATH=rom $(PYTHON) -B tests/appmain.py "$(IMAGE)" "$(SIM)"

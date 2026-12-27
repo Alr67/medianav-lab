@@ -48,5 +48,12 @@ void lab_draw(unsigned short *pixels);
 int lab_volume(void);
 int lab_night(void);
 int lab_control(int index, LabControl *control);
+#ifdef LAB_APPMAIN
+/* Keeps the last MICOM message 0x8064 for the home screen. */
+void lab_micom_event(unsigned code, unsigned value);
+/* 0 is day, 1 is night, negative is ignored. Returns whether the known state changed. */
+int lab_set_lights(int on);
+void lab_show_radio(void);
+#endif
 
 #endif

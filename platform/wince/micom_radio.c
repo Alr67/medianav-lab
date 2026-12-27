@@ -2,7 +2,7 @@
 #include <windows.h>
 #include "micom_radio.h"
 
-enum MicomResult micom_radio_read(RadioStation *out)
+enum MicomResult micom_radio_read(RadioStation *out, int *flags)
 {
     /* On CE a zero maximum size opens an existing named object or fails.
        Only the read-only view is used. See the absence test in tests/radio_wince.c. */
@@ -11,6 +11,8 @@ enum MicomResult micom_radio_read(RadioStation *out)
     const void *view = mapping && GetLastError() == ERROR_ALREADY_EXISTS
         ? MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, MICOM_SIZE) : NULL;
     enum MicomResult result = micom_decode(out, view, MICOM_SIZE);
+    if (flags)
+        *flags = micom_flags(view, MICOM_SIZE);
     if (view)
         UnmapViewOfFile(view);
     if (mapping)
