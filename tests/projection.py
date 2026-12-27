@@ -236,6 +236,13 @@ def run(qemu, image, directory):
         test_touch(vm, session, 200, 400)
         session.send_video(frames[1][0])
         expect_screen(vm, directory, "working touch after reconnect", frames[1][1])
+        test_audio(session)
+        # Close between the two microphone messages carried by one USB transfer.
+        session.expect(MIC, 0)
+        session.send(MIC, 0x8005, b"\x08\x00")
+        if fields(session.expect(MIC, 0x8006, closing_mic=True)).get(1) != 0:
+            raise RuntimeError("The head unit could not close the microphone")
+        wait_uart(log, b"LAB projection microphone closed\n", count=2)
         session.goodbye()
         rpc(vm, "device_del", id="peer")
         expect_hangup(replug)
@@ -244,7 +251,7 @@ def run(qemu, image, directory):
         insert_stick(vm, stick)
         wait_uart(log, b"LAB projection OK\n")
         expect_screen(vm, directory, "selected preset after goodbye", screens["preset"])
-    guest_io.check_speech(wav)
+    guest_io.check_speech(wav, count=2)
     if guest_io.sha256(stick) != before:
         raise RuntimeError("The read-only USB image changed")
 

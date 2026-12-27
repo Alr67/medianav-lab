@@ -159,6 +159,7 @@ test-aoa-peer: test-ehci
 test-projection: build/projection.exe build/aau.dll web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/projection.py "$(QEMU)" "$(IMAGE)"
+	PYTHONPATH=rom $(PYTHON) -B tests/projection_audio.py "$(QEMU)" "$(IMAGE)"
 
 build/phone-screen: tests/phone_screen.c app/raster.c $(HEADERS) | build
 	$(CC) $(CFLAGS_LAB) $(filter %.c,$^) -o $@

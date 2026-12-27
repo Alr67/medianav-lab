@@ -38,7 +38,7 @@ Start at low speaker volume. Wait for **Téléphone simulé**. The first boot in
 
 ![The lab dashboard showing FM 103,2 selected and an Android Auto shortcut next to Quitter](projection-radio.png)
 
-During **Reprise...**, the dashboard stays usable until a new picture arrives. CE asks for a fresh stream once if the phone takes too long. If the second attempt also times out, choose **Réessayer**. Changing screens leaves the phone audio channels open. The lab radio simulates presets and produces no FM sound.
+During **Reprise...**, the dashboard stays usable until a new picture arrives. CE asks for a fresh stream once if the phone takes too long. If the second attempt also times out, choose **Réessayer**. Changing screens leaves the phone audio playing. Unplugging or ending the session discards queued phone audio. The lab radio simulates presets and produces no FM sound.
 
 The guest borrows the emulated EHCI controller. **Use these binaries only inside the disposable emulator.** The harness supplies its own application and test driver on a temporary eMMC. It provides no vehicle installation path.
 
@@ -55,10 +55,14 @@ make test-projection-demo IMAGE=private/NK.bin
 | --- | --- |
 | `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
-| `test-projection` | Two sessions in one boot. The test checks the client identity, seven services, whole-screen pixels, taps, a swipe and day/night changes. It exercises late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. It also verifies microphone closure on unplug during video, the retained radio preset, reconnection, orderly shutdown and an unchanged USB disk. |
+| `test-projection` | Each scenario runs two sessions in one boot. The first checks the client identity, seven services, whole-screen pixels, taps, a swipe and day/night changes. It exercises late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. It also verifies microphone closure on unplug during video, the retained radio preset, reconnection, orderly shutdown and an unchanged USB disk. The second checks audio during screen changes and disconnection. |
 | `test-projection-demo` | The four phone screens span multiple transfers. Automated taps switch to the radio and back before and after the interruption. The host checks distinctive pixels, two recorded tones, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
 
 For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=rom python3 -B tests/phone_demo.py build/qemu/qemu-system-mipsel private/NK.bin --display --check`. The WAV checks run in headless mode.
+
+The [audio check](../tests/projection_audio.py) sends two seconds of distinct tones on the left and right media channels, the speech stream and the system stream. It measures each frequency in 20 ms windows during a trip to the radio and back. The test allows up to 128 ms of remaining WAV output for buffered samples and request delivery. It also checks for silence during the next prefill. The WAV omits idle time and cannot predict when a car speaker goes quiet.
+
+On unplug and on orderly shutdown, the lab calls `waveOutReset` on all open outputs. Reusing the 16 kHz handles after reset left a few samples of the previous speech or alert in the next connection's silent prefill. CE now closes those two outputs and opens them again on demand. The 48 kHz media output stays open to preserve the microphone clock.
 
 ## What runs where
 
@@ -69,7 +73,7 @@ For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=r
 | [CE adapter](../tests/projection_wince.c) | The upstream USB driver, protocol core, BearSSL, audio module and [software video adapter](../projection/video.c) run as MIPS code. The dashboard requests video focus through `aa_video_focus`. CE sends keep-alive pings even while the radio is visible. |
 | [Audio clock experiment](../third_party/medianav-android-auto/ce-audio.patch) | GNU patch writes a build-only copy of `audio.c`. The first speech or alert packet opens the 48 kHz media output before playing 16 kHz audio. The upstream checkout and [baseline test](development.md#test-simultaneous-speech-and-microphone-audio-in-ce) stay unchanged. |
 
-With speech first, the original code selected a 16 kHz clock in the guest and the microphone sequence failed at sample 1,056. The patched test sends speech first without a dummy media packet. It checks 12 pairs of microphone messages for timing and continuity against a synthetic signal. The WAV output must also contain the expected 400 Hz tone.
+With speech first, the original code selected a 16 kHz clock in the guest and the microphone sequence failed at sample 1,056. The patched test sends speech first without a dummy media packet. It checks 12 pairs of microphone messages for timing and continuity against a synthetic signal on each connection. The WAV output must contain both 400 Hz bursts.
 
 ## Limits
 

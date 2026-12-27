@@ -8,6 +8,7 @@
 #include "ehci.h"
 
 IMPORT BOOL PostMessageW(HWND, unsigned, unsigned, long);
+int audio_session_end(void);
 static HWND window;
 static HANDLE mutex, port;
 static VideoDecoder *decoder;
@@ -205,6 +206,8 @@ static BOOL session(HANDLE device)
     core_lock();
     port = NULL;
     plat_mic(0);
+    if (!audio_session_end())
+        failed = 1;
     plat_show(0);
     ok = ok && !failed && !aa_damaged && !aa_mended;
     core_unlock();

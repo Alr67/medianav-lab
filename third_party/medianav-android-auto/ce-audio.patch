@@ -41,3 +41,37 @@
      refill(ch, i);
      for (; len; pcm += k, len -= k) {
          k = len < OUT_BYTES ? len : OUT_BYTES;
+@@ -211,3 +226,33 @@
+     mic_ev = CreateEvent(NULL, FALSE, FALSE, NULL);
+     CloseHandle(CreateThread(NULL, 0, mic_thread, NULL, 0, NULL));
+ }
++
++#ifdef LAB_PROJECTION
++/* On this CE image, reusing a reset 16 kHz handle can replay a few samples.
++   Reopen just those streams next time. Keep the 48 kHz media clock running. */
++int audio_session_end(void)
++{
++    int i, j, ok = 1;
++    for (i = 0; i < 3; i++) {
++        HWAVEOUT device = out[i].h;
++        unsigned error;
++        if (!device) continue;
++        error = waveOutReset(device);
++        if (i && !error) {
++            for (j = 0; j < OUT_BUFS && !error; j++) {
++                WAVEHDR *h = &out[i].hdr[j];
++                if (h->dwFlags & WHDR_PREPARED)
++                    error = waveOutUnprepareHeader(device, h, sizeof *h);
++            }
++            if (!error) error = waveOutClose(device);
++            if (!error) out[i].h = NULL;
++        }
++        if (error) {
++            plat_log("audio cleanup failed on channel %d: %u", i + AA_CH_MEDIA, error);
++            ok = 0;
++        }
++        out[i].last = out[i].dry = 0;
++    }
++    return ok;
++}
++#endif

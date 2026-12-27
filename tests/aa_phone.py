@@ -11,7 +11,8 @@
     action, x, y = session.read_touch()
     session.goodbye()
 
-The phone is the TLS server. Anything out of order raises, except guest pings, which are answered.
+The phone is the TLS server. It answers guest pings and drains in-flight microphone
+packets during close. Other out-of-order messages raise an error.
 """
 
 from pathlib import Path
@@ -134,19 +135,22 @@ class Session:
         _require(len(payload) >= 2, "Guest message without an id")
         return channel, bool(flags & _CHANNEL_CONTROL), int.from_bytes(payload[:2], "big"), payload[2:]
 
-    def expect(self, channel, msg_id, control=False, *, interactive=False):
-        """The body of the next message, which must be this one."""
+    def expect(self, channel, msg_id, control=False, *, interactive=False, closing_mic=False):
+        """Wait for a specific reply. The microphone can still be sending as it closes."""
         deadline = time.monotonic() + self.timeout
         while True:
             got_channel, got_control, got_id, body = self.recv()
             if (got_channel, got_id, got_control) == (channel, msg_id, control):
                 return body
-            _require(self._encrypted and (got_channel, got_id) == (CONTROL, 11),
-                     f"Expected channel {channel} message {msg_id:#06x}, got channel {got_channel} "
-                     f"message {got_id:#06x}, control {got_control}")
-            self.send(CONTROL, 12, body)  # ping response
+            if self._encrypted and closing_mic and (got_channel, got_control, got_id) == (MIC, False, 0):
+                _require(len(body) in (1028, 1030), "Malformed microphone packet during close")
+            else:
+                _require(self._encrypted and (got_channel, got_id) == (CONTROL, 11),
+                         f"Expected channel {channel} message {msg_id:#06x}, got channel {got_channel} "
+                         f"message {got_id:#06x}, control {got_control}")
+                self.send(CONTROL, 12, body)  # ping response
             if not interactive and time.monotonic() >= deadline:
-                raise TimeoutError(f"Only pings while waiting for channel {channel} message {msg_id:#06x}")
+                raise TimeoutError(f"Waiting for channel {channel} message {msg_id:#06x}")
 
     def connect(self):
         """Version exchange, TLS 1.2 with the unit's certificate verified, service discovery."""
