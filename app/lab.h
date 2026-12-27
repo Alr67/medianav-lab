@@ -9,6 +9,7 @@ enum LabAction {
     LAB_PREVIOUS, LAB_PLAY_PAUSE, LAB_NEXT
 };
 enum LabPhone { LAB_NO_PHONE, LAB_PHONE_READY, LAB_PHONE_WAITING, LAB_PHONE_RETRY };
+enum LabPlayback { LAB_UNREPORTED, LAB_STOPPED, LAB_PLAYING, LAB_PAUSED };
 enum LabGps { LAB_GPS_OFF, LAB_GPS_WAITING, LAB_GPS_FIX, LAB_GPS_ERROR };
 
 typedef struct {
@@ -29,7 +30,7 @@ typedef struct {
 void lab_reset(void);
 void lab_set_player(enum LabPlayer player);
 /* One bit per bound media action, starting at LAB_PREVIOUS. */
-void lab_set_phone(enum LabPhone phone, unsigned media_keys);
+void lab_set_phone(enum LabPhone phone, unsigned media_keys, enum LabPlayback playback);
 void lab_set_gps(enum LabGps status, const LabPosition *position);
 int lab_showing_gps(void);
 enum LabAction lab_tap(int x, int y);

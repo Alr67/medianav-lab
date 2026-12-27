@@ -119,18 +119,20 @@ build/video/%.o: $(H264BSD)/src/%.c $(wildcard $(H264BSD)/src/*.h) tests/include
 build/projection-audio.c: $(AA)/platform/windows/audio.c third_party/medianav-android-auto/ce-audio.patch | build
 	patch --batch --forward --fuzz=0 --reject-file=- --output=$@ $< < $(word 2,$^)
 
-build/projection-core.c: $(AA)/core/aa.c third_party/medianav-android-auto/media-keys.patch | build
-	patch --batch --forward --fuzz=0 --reject-file=- --output=$@ $< < $(word 2,$^)
+build/phone-core/aa.c build/phone-core/aa.h &: $(AA)/core/aa.c $(AA)/core/aa.h third_party/medianav-android-auto/phone-media.patch | build
+	mkdir -p $(@D)
+	cp $(filter %.c %.h,$^) $(@D)
+	patch --batch --forward --fuzz=0 --reject-file=- -d $(@D) -p2 < $(filter %.patch,$^)
 
 build/projection.exe: $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
                       projection/video.c projection/video.h projection/rgb565.c projection/rgb565.h \
-                      projection/media_keys.c projection/media_keys.h \
+                      projection/phone_media.c projection/phone_media.h \
                       tests/include/memory.h tests/include/stdio.h \
                       $(H264BSD)/src/h264bsd_decoder.h $(H264_OBJECTS) \
-                      build/projection-core.c $(AA)/core/aa.h $(AA)/core/pb.c $(AA)/core/pb.h $(AA)/platform/windows/win.h \
+                      build/phone-core/aa.c build/phone-core/aa.h $(AA)/core/pb.c $(AA)/core/pb.h $(AA)/platform/windows/win.h \
                       build/projection-audio.c $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h \
                       build/bearssl/libbearssl.a build/libwave.a
-build/projection.exe: CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -I$(AA)/core -I$(AA)/platform/windows \
+build/projection.exe: CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -Ibuild/phone-core -I$(AA)/core -I$(AA)/platform/windows \
                                    -I$(BEARSSL)/inc -I$(H264BSD)/src -fno-strict-aliasing -ffunction-sections -fdata-sections
 build/projection.exe: CE_LDFLAGS += -Wl,--gc-sections
 
@@ -248,8 +250,8 @@ test-storage test-audio test-mic test-duplex test-gps:
 	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" "$(@:test-%=%)"
 
 test-aa: | build
-	$(CC) $(CFLAGS_LAB) -Iprojection -I$(AA)/core tests/media_keys.c projection/media_keys.c $(AA)/core/pb.c -o build/aa-keys
-	./build/aa-keys
+	$(CC) $(CFLAGS_LAB) -Iprojection -I$(AA)/core tests/phone_media.c projection/phone_media.c $(AA)/core/pb.c -o build/phone-media
+	./build/phone-media
 	$(CC) -O2 -I$(AA)/platform/wince $(AA)/tests/test_wait.c \
 	    $(AA)/platform/wince/wait.c $(AA)/platform/wince/night.c -o build/aa-wait
 	./build/aa-wait

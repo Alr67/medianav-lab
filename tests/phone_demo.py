@@ -12,7 +12,8 @@ import tempfile
 import threading
 import time
 
-from aa_phone import CONTROL, INPUT, MEDIA, MEDIA_KEYS, SPEECH, Session, decode_key, decode_touch, fields, make_identity
+from aa_phone import (CONTROL, INPUT, MEDIA, MEDIA_KEYS, PLAYBACK, SPEECH, Session,
+                      decode_key, decode_touch, fields, make_identity)
 from aausb import prepare_guest
 from aoa_peer import Phone
 from boot import capture, insert_stick, rpc, tap, wait_ticks, wait_uart
@@ -72,6 +73,7 @@ def buttons(x, y):
 class DemoPhone(Session):
     pressed = choice = held_key = None
     pending_tones = 0
+    playing = False
 
     def media_key(self, report):
         code, down = decode_key(report)
@@ -81,6 +83,8 @@ class DemoPhone(Session):
         if down or self.held_key != code:
             raise RuntimeError("Unpaired media key")
         self.held_key = None
+        self.playing = not self.playing if code == 85 else True
+        self.send(PLAYBACK, 0x8001, b"\x08\x02" if self.playing else b"\x08\x03")
         # Return a short stereo test signal from the phone for each completed command.
         half = 24000 // FEEDBACK[code]
         cycle = struct.pack(f"<{4 * half}h", *([2048] * (2 * half) + [-2048] * (2 * half)))
@@ -130,8 +134,10 @@ def check_screen(vm, directory, index):
     if index == "radio":
         # The Android Auto shortcut and the selected FM 103.2 button.
         samples = [(445, 46, (111, 240, 204)), (344, 307, (111, 240, 204))]
-    elif index == "media":
-        samples = [(445, 46, (111, 240, 204)), (190, 307, (111, 240, 204)), (418, 410, (37, 70, 72))]
+    elif index in ("stopped", "playing", "paused"):
+        # A distinct letter in each status and the enabled play/pause button.
+        x, y = {"stopped": (216, 224), "playing": (263, 223), "paused": (260, 224)}[index]
+        samples = [(x, y, (111, 240, 204)), (190, 307, (111, 240, 204)), (418, 410, (37, 70, 72))]
     else:
         # The button and the taller waveform bar distinguish all four screens.
         accent = (99, 233, 195) if index >= 2 else (145, 193, 255)
@@ -177,6 +183,8 @@ def run(qemu, image, directory, display, check):
             session = DemoPhone(phone, context)
             session.connect()
             session.open_input(MEDIA_KEYS)
+            session.open_channel(PLAYBACK)
+            session.send(PLAYBACK, 0x8001, b"\x08\x01")  # Start stopped on each connection.
             session.start_media(SPEECH)
             session.start_media(MEDIA)
             session.start_video()
@@ -197,11 +205,12 @@ def run(qemu, image, directory, display, check):
                         tap(vm, 400, 300)
                         check_screen(vm, directory, "radio")
                         tap(vm, 460, 430)
-                        check_screen(vm, directory, "media")
-                        for x in (108, 264, 420):
+                        check_screen(vm, directory, "stopped")
+                        for x, state in ((108, "playing"), (264, "paused"), (420, "playing")):
                             tap(vm, x, 308)
                             session.ping()
                             wait_ticks(vm, 440)
+                            check_screen(vm, directory, state)
                         tap(vm, 300, 430)
                         check_screen(vm, directory, "radio")
                         tap(vm, 536, 46)

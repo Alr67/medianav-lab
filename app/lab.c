@@ -33,6 +33,7 @@ static struct {
     enum LabPlayer player;
     enum LabPhone phone;
     unsigned media_keys;
+    enum LabPlayback playback;
     enum LabGps gps;
     LabPosition position;
     int volume, unmuted, preset, playing, daylight, mkv;
@@ -49,6 +50,7 @@ void lab_reset(void)
     state.player = LAB_SIMULATED;
     state.phone = LAB_NO_PHONE;
     state.media_keys = 0;
+    state.playback = LAB_UNREPORTED;
     state.gps = LAB_GPS_OFF;
     state.mkv = 0;
 }
@@ -58,10 +60,11 @@ void lab_set_player(enum LabPlayer player)
     state.player = player;
 }
 
-void lab_set_phone(enum LabPhone phone, unsigned media_keys)
+void lab_set_phone(enum LabPhone phone, unsigned media_keys, enum LabPlayback playback)
 {
     state.phone = phone;
     state.media_keys = phone == LAB_PHONE_READY || phone == LAB_PHONE_RETRY ? media_keys & 7 : 0;
+    state.playback = phone && (unsigned)playback <= LAB_PAUSED ? playback : LAB_UNREPORTED;
 }
 
 void lab_set_gps(enum LabGps status, const LabPosition *position)
@@ -448,9 +451,19 @@ static void primary(void)
         if (state.phone) {
             text(46, 128, CAPTION, "MÉDIAS DU TÉLÉPHONE", p->accent);
             text(46, 192, DISPLAY, "Android Auto", p->ink);
-            text(47, 229, BODY, state.media_keys ? "Commandes envoyées au téléphone." :
-                                state.phone == LAB_PHONE_WAITING ? "Reprise en cours..." :
-                                "Commandes indisponibles.", p->low);
+            if (state.phone == LAB_PHONE_WAITING) {
+                text(47, 229, BODY, "Reprise en cours...", p->low);
+            } else {
+                if (state.playback) {
+                    text(47, 229, BODY, "Dernier état reçu", p->low);
+                    text(212, 229, BUTTON, state.playback == LAB_PLAYING ? "En lecture" :
+                                          state.playback == LAB_PAUSED ? "En pause" : "Arrêt", p->accent);
+                } else {
+                    text(47, 229, BODY, "État non communiqué.", p->low);
+                }
+                if (!state.media_keys)
+                    text(47, 314, BODY, "Commandes indisponibles.", p->low);
+            }
             round_fill((LabRect){408, 155, 62, 62}, 16, p->tint);
             icon(PLAYER, 439, 186, p->accent);
             break;

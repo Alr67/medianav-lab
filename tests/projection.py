@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from aa_phone import CONTROL, INPUT, MEDIA_KEYS, MIC, SENSOR, SPEECH, VIDEO, Session, fields, make_identity
+from aa_phone import CONTROL, INPUT, MEDIA_KEYS, MIC, PLAYBACK, SENSOR, SPEECH, VIDEO, Session, fields, make_identity
 from aausb import prepare_guest
 from aoa_peer import Phone, expect_hangup
 from boot import button, expect_screen, insert_stick, release, rpc, tap, wait_ticks, wait_uart
@@ -107,10 +107,49 @@ def test_media_keys(vm, directory, session, screens):
     for x, key in zip((108, 264, 420), MEDIA_KEYS):
         tap(vm, x, 308)
         session.expect_key(key)
+    expect_screen(vm, directory, "media keys without a playback service", screens["media"])
     session.bind_keys(())
     expect_screen(vm, directory, "media after unbinding", screens["noKeys"])
     tap(vm, 300, 430)
     expect_screen(vm, directory, "radio after phone controls", screens["steps"][-1]["sha256"])
+
+
+def test_playback(vm, directory, session, screens):
+    def screen(name):
+        expect_screen(vm, directory, f"playback {name}", screens[name])
+
+    tap(vm, 460, 430)
+    screen("playingOnly")  # Received while projected, independent of button bindings.
+    session.bind_keys(MEDIA_KEYS)
+    screen("playing")
+    tap(vm, 264, 308)
+    session.expect_key(85)
+    screen("playing")  # A press is not confirmation from the phone.
+    for invalid in (b"", b"\x08\x04", b"\x08\x02\x12\x03X"):
+        session.send(PLAYBACK, 0x8001, invalid)
+        screen("media")
+        session.send(PLAYBACK, 0x8001, b"\x08\x03")
+        screen("paused")
+
+    # A 64 KiB artwork field exceeds the message limit once framed.
+    session.send(PLAYBACK, 0x8003, b"\x22\x80\x80\x04" + bytes(65536))
+    screen("media")
+    session.send(PLAYBACK, 0x8001, b"\x08\x01")
+    screen("stopped")
+    session.send(PLAYBACK, 9, control=True)
+    session.send(PLAYBACK, 0x8001, b"\x08\x02")  # Stale report after channel closure.
+    session.bind_keys(MEDIA_KEYS)
+    screen("media")
+    session.open_channel(PLAYBACK)
+    session.send(PLAYBACK, 0x8001, b"\x08\x02")
+    screen("playing")
+    session.send(INPUT, 9, control=True)
+    screen("playingOnly")
+    session.open_input()
+    session.open_channel(PLAYBACK)
+    screen("noKeys")
+    tap(vm, 300, 430)
+    expect_screen(vm, directory, "radio after playback", screens["steps"][-1]["sha256"])
 
 
 def test_focus(vm, directory, session, frames, screens):
@@ -130,6 +169,7 @@ def test_focus(vm, directory, session, frames, screens):
         expect_screen(vm, directory, f"dashboard after {step['tap']}", step["sha256"])
     expect_night(session, False)
     test_media_keys(vm, directory, session, screens)
+    session.open_channel(PLAYBACK)
     ping = session.expect(CONTROL, 11)
     if not fields(ping).get(1):
         raise RuntimeError("Missing timestamp in the head unit's keep-alive")
@@ -156,8 +196,10 @@ def test_focus(vm, directory, session, frames, screens):
     session.send_video(keyframe)
     expect_screen(vm, directory, "fresh frame after rejected picture", digest)
 
-    # Cancel a pending resume. The late IDR must leave the radio visible.
+    session.send(PLAYBACK, 0x8001, b"\x08\x02")
     session.focus(False)
+    test_playback(vm, directory, session, screens)
+    # Cancel a pending resume. The late IDR must leave the radio visible.
     resume()
     session.focus(False)
     session.send_video(keyframe)
@@ -284,7 +326,7 @@ def run(qemu, image, directory, loss):
         rpc(vm, "device_add", **phone.device())
         session = Session(phone, context)
         session.connect()
-        print("Matched version, TLS client identity and seven services", flush=True)
+        print("Matched version, TLS client identity and eight services", flush=True)
         expect_screen(vm, directory, "dashboard", screens["home"])
         expect_night(session, True, subscribe=True)
         session.open_input()

@@ -87,9 +87,10 @@ def exercise(qemu, image, classpath, directory, *, refuse):
                 focus = jvm.read_bytes().count(b"FOCUS ")
                 tap(vm, 460, 430)
                 expect_screen(vm, directory, "media tab", screens["media"])
-                for x, key in ((108, 88), (264, 85), (420, 87)):
+                for x, key, state in ((108, 88, "playing"), (264, 85, "paused"), (420, 87, "stopped")):
                     tap(vm, x, 308)
                     wait(f"KEY {key} false".encode())
+                    expect_screen(vm, directory, f"media {state}", screens[state])
                 tap(vm, 300, 430)
                 expect_screen(vm, directory, "radio after media keys", screens["connectedPreset"])
                 if jvm.read_bytes().count(b"FOCUS ") != focus:
@@ -114,8 +115,8 @@ def exercise(qemu, image, classpath, directory, *, refuse):
     guest_io.check_speech(wav, count=2)
     if before != guest_io.sha256(stick):
         raise RuntimeError("The read-only USB image changed")
-    print("PASS: AARE with CE, touch, media keys, speech, microphone, day mode, radio, reconnect "
-          "and USB handback")
+    print("PASS: AARE with CE, touch, media keys, playback status, speech, microphone, day mode, radio, "
+          "reconnect and USB handback")
 
 
 if __name__ == "__main__":

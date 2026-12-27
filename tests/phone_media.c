@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include <assert.h>
-#include "media_keys.h"
+#include "phone_media.h"
 
 #define BIND(data) media_bindings((const uint8_t *)(data), sizeof(data) - 1)
+#define STATUS(data) media_playback((const uint8_t *)(data), sizeof(data) - 1)
 
 int main(void)
 {
@@ -16,5 +17,14 @@ int main(void)
     assert(BIND("\x0a\x01\x55\x08") < 0);
     assert(BIND("\x0a\x0a\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02") < 0);
     assert(BIND("\x0d\x55\x00\x00\x00") < 0);
+    assert(STATUS("") == 0);
+    assert(STATUS("\x08\x01") == 1);
+    assert(STATUS("\x12\x03Lab\x08\x02\x18\x7f") == 2);
+    assert(STATUS("\x08\x03") == 3);
+    assert(STATUS("\x08\x04") == 0);
+    assert(STATUS("\x08\x82\x80\x80\x80\x10") == 0);
+    assert(STATUS("\x08\x02\x12\x03X") == 0);
+    assert(STATUS("\x08\x02\x00\x01") == 0);
+    assert(STATUS("\x0a\x01\x02") == 0);
     return 0;
 }

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-#include "media_keys.h"
+#include "phone_media.h"
 
 const uint8_t media_codes[3] = {88, 85, 87};
 
@@ -45,4 +45,22 @@ int media_bindings(const uint8_t *message, size_t size)
         }
     }
     return result < 0 ? -1 : keys;
+}
+
+unsigned media_playback(const uint8_t *message, size_t size)
+{
+    pb_r r;
+    unsigned state = 0;
+    int result;
+    pb_read(&r, message, size);
+    while ((result = pb_next(&r)) > 0) {
+        if (r.field < 1 || r.field > 0x1fffffff)
+            return 0;
+        if (r.field == 1) {
+            if (r.wire != 0 || r.v < 1 || r.v > 3)
+                return 0;
+            state = (unsigned)r.v;
+        }
+    }
+    return result < 0 ? 0 : state;
 }

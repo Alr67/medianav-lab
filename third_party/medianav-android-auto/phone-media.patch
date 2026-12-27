@@ -1,0 +1,113 @@
+--- a/core/aa.h
++++ b/core/aa.h
+@@ -11,5 +11,5 @@
+ enum {
+     AA_CH_CONTROL, AA_CH_INPUT, AA_CH_SENSOR, AA_CH_VIDEO,
+-    AA_CH_MEDIA, AA_CH_SPEECH, AA_CH_SYSTEM, AA_CH_MIC, AA_CH_BT, AA_CH_COUNT
++    AA_CH_MEDIA, AA_CH_SPEECH, AA_CH_SYSTEM, AA_CH_MIC, AA_CH_BT, AA_CH_PLAYBACK, AA_CH_COUNT
+ };
+
+--- a/core/aa.c
++++ b/core/aa.c
+@@ -2,4 +2,5 @@
+ #include "aa.h"
+ #include "pb.h"
++#include "phone_media.h"
+ #include "bearssl.h"
+
+@@ -14,5 +15,5 @@
+ enum {  /* control channel */
+     CTL_VERSION_REQ = 1, CTL_VERSION_RESP, CTL_SSL, CTL_AUTH_COMPLETE, CTL_SD_REQ, CTL_SD_RESP,
+-    CTL_OPEN_REQ, CTL_OPEN_RESP, CTL_PING_REQ = 11, CTL_PING_RESP, CTL_NAV_FOCUS_REQ, CTL_NAV_FOCUS,
++    CTL_OPEN_REQ, CTL_OPEN_RESP, CTL_CLOSE, CTL_PING_REQ = 11, CTL_PING_RESP, CTL_NAV_FOCUS_REQ, CTL_NAV_FOCUS,
+     CTL_BYEBYE_REQ, CTL_BYEBYE_RESP, CTL_VOICE, CTL_AUDIO_FOCUS_REQ, CTL_AUDIO_FOCUS
+ };
+@@ -33,4 +34,6 @@
+     int voice, mic_open, night, night_sensor;
+     int native;             /* the unit shows its own screen */
++    unsigned media_keys;
++    int input_open, playback_open;
+     int bad_run;            /* damaged records in a row */
+     unsigned long video_frames;
+@@ -365,4 +368,5 @@
+     pb_varint(&w, 1, AA_CH_INPUT);
+     m = pb_begin(&w, 4);
++    pb_bytes(&w, 1, media_codes, sizeof media_codes);
+     n = pb_begin(&w, 2);
+     pb_varint(&w, 1, AA_WIDTH);
+@@ -419,4 +423,10 @@
+         pb_end(&w, svc);
+     }
++
++    svc = pb_begin(&w, 1);          /* phone playback status */
++    pb_varint(&w, 1, AA_CH_PLAYBACK);
++    m = pb_begin(&w, 9);
++    pb_end(&w, m);
++    pb_end(&w, svc);
+
+     pb_string(&w, 2, "AndroidAutoHope");    /* make */
+@@ -591,5 +601,15 @@
+     if (ch == AA_CH_CONTROL) return control_msg(id, p, n);
+     if (flags & F_CONTROL) {
+-        if (id == CTL_OPEN_REQ) {
++        if (id == CTL_OPEN_REQ || id == CTL_CLOSE) {
++            if (ch == AA_CH_PLAYBACK) {
++                st.playback_open = id == CTL_OPEN_REQ;
++                plat_playback(0);
++            } else if (ch == AA_CH_INPUT) {
++                st.input_open = id == CTL_OPEN_REQ;
++                st.media_keys = 0;
++                plat_media_keys(0);
++            }
++            if (id == CTL_CLOSE) return 0;
++
+             plat_log("ch %d: opened", ch);
+             return send_varint(ch, F_CONTROL, CTL_OPEN_RESP, 1, 0);
+@@ -599,6 +619,18 @@
+     }
+     switch (ch) {
++    case AA_CH_PLAYBACK:
++        if (st.playback_open && id == 0x8001)
++            plat_playback(media_playback(p, n));
++        return 0;
+     case AA_CH_INPUT:
+-        if (id == IN_BIND_REQ) return send_varint(ch, 0, IN_BIND_RESP, 1, 0);
++        if (st.input_open && id == IN_BIND_REQ) {
++            int keys = media_bindings(p, n);
++            int sent = send_varint(ch, 0, IN_BIND_RESP, 1, keys < 0 ? (uint64_t)(int64_t)-20 : 0);
++            if (!sent && keys >= 0) {
++                st.media_keys = (unsigned)keys;
++                plat_media_keys(st.media_keys);
++            }
++            return sent;
++        }
+         break;
+     case AA_CH_SENSOR:
+@@ -778,4 +810,5 @@
+     if (!(flags & F_LAST)) return 0;
+     if (msg[ch].overflow) {
++        if (ch == AA_CH_PLAYBACK) plat_playback(0);
+         plat_log("ch %d: message dropped, incomplete or over %lu bytes", ch, (unsigned long)msg[ch].cap);
+         /* The phone sends no more picture or sound until the last one is acknowledged. */
+@@ -954,4 +987,21 @@
+ }
+
++void aa_media_key(unsigned slot, int down)
++{
++    size_t event, key;
++    BODY(w);
++    if (!st.encrypted || !st.native || slot >= sizeof media_codes || !(st.media_keys & (1u << slot))) return;
++    pb_varint(&w, 1, plat_time_us());
++    event = pb_begin(&w, 4);
++    key = pb_begin(&w, 1);
++    pb_varint(&w, 1, media_codes[slot]);
++    pb_varint(&w, 2, down);
++    pb_varint(&w, 3, 0);
++    pb_varint(&w, 4, 0);
++    pb_end(&w, key);
++    pb_end(&w, event);
++    send_pb(AA_CH_INPUT, 0, IN_REPORT, &w);
++}
++
+ void aa_touch(int action, int x, int y)
+ {

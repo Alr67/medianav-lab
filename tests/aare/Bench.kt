@@ -6,6 +6,8 @@ import aap_protobuf.service.media.sink.message.AudioStreamTypeOuterClass.AudioSt
 import aap_protobuf.service.media.sink.message.VideoCodecResolutionTypeOuterClass.VideoCodecResolutionType.VIDEO_800x480
 import aap_protobuf.service.media.sink.message.VideoConfigurationOuterClass.VideoConfiguration
 import aap_protobuf.service.media.sink.message.VideoFrameRateTypeOuterClass.VideoFrameRateType.VIDEO_FPS_30
+import aap_protobuf.service.mediaplayback.message.MediaPlaybackStatusOuterClass.MediaPlaybackStatus
+import aap_protobuf.service.mediaplayback.message.MediaPlaybackStatusOuterClass.MediaPlaybackStatus.State.*
 import aap_protobuf.service.sensorsource.message.SensorBatchOuterClass.SensorBatch
 import java.io.*
 import java.net.UnixDomainSocketAddress
@@ -64,17 +66,22 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
     private lateinit var video: VideoChannel
     private lateinit var speech: AudioChannel
     private lateinit var mic: MicrophoneChannel
+    private lateinit var playback: MediaPlaybackChannel
     val done = CountDownLatch(1)
     var passed = false
 
     override fun onServiceDiscovery(session: AapSession, response: ServiceDiscoveryResponse): List<ServiceChannel> {
-        require(response.channelsCount == 7)
+        require(response.channelsCount == 8)
         channels = response.channelsList.map { service ->
             when {
                 service.hasInputSourceService() -> InputChannel(service, this).also {
                     check(it.keycodes.sorted() == listOf(85, 87, 88))
                 }
                 service.hasSensorSourceService() -> SensorChannel(service, this)
+                service.hasMediaPlaybackService() -> MediaPlaybackChannel(service).also {
+                    check(it.id == 9)
+                    playback = it
+                }
                 service.hasMediaSourceService() -> MicrophoneChannel(service, this).also { mic = it }
                 service.mediaSinkService.videoConfigsCount > 0 -> VideoChannel(service, this).also { video = it }
                 service.hasMediaSinkService() -> AudioChannel(service).also {
@@ -156,6 +163,12 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
         check(key.hasDown() && key.down == (keys % 2 == 0))
         check(!key.longpress && key.metastate == 0)
         keys++
+        if (!key.down) {
+            // Each key release moves the phone to the next playback state.
+            val (state, seconds) = listOf(PLAYING to 12, PAUSED to 34, STOPPED to 0)[keys / 2 - 1]
+            playback.status(MediaPlaybackStatus.newBuilder().setState(state)
+                .setMediaSource("AARE Lab").setPlaybackSeconds(seconds).build())
+        }
         println("KEY ${key.keycode} ${key.down}")
     }
 

@@ -146,7 +146,7 @@ Both clips are 15 seconds long. The Explorer tests close the player early.
 
 For the interactive phone simulator and complete USB session, see the [projection guide](projection.md). The smaller checks below isolate each component.
 
-With Git and a host C compiler, run the lab's [media button binding checks](../tests/media_keys.c) and four upstream tests using a separate checkout.
+With Git and a host C compiler, run the lab's [media button and playback status checks](../tests/phone_media.c) and four upstream tests using a separate checkout.
 
 ```sh
 git clone https://github.com/EllieCZSK/medianav-android-auto.git build/medianav-android-auto

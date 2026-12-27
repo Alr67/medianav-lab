@@ -23,6 +23,7 @@ import tempfile
 import time
 
 CONTROL, INPUT, SENSOR, VIDEO, MEDIA, SPEECH, SYSTEM, MIC = range(8)  # channels
+PLAYBACK = 9  # 8 is reserved for optional Bluetooth.
 MEDIA_KEYS = (88, 85, 87)  # Android previous, play/pause, next
 
 _FIRST, _LAST, _CHANNEL_CONTROL, _ENCRYPTED = 1, 2, 4, 8  # frame flags
@@ -184,8 +185,8 @@ class Session:
         self._encrypted = True
         self.send(CONTROL, 5, b"\x2a\x09TestPhone")  # service discovery request, field 5
         services = [fields(value) for number, value in _pairs(self.expect(CONTROL, 6)) if number == 1]
-        # Without a Bluetooth address the unit announces channels 1..7.
-        _require([s[1] for s in services] == list(range(INPUT, MIC + 1)), "Unexpected services")
+        _require([s[1] for s in services] == [*range(INPUT, MIC + 1), PLAYBACK], "Unexpected services")
+        _require(services[-1].get(9) == b"", "Missing media playback service")
         _require(fields(services[0][4]).get(1) == bytes(MEDIA_KEYS), "Unexpected media keys")
 
     def open_channel(self, channel):

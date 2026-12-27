@@ -2,7 +2,7 @@
 /* Test-only adapter between the upstream head unit, CE and the lab dashboard. */
 #include "accessory_wince.h"
 #include "lab.h"
-#include "media_keys.h"
+#include "phone_media.h"
 #include "projection_wince.h"
 #include "video.h"
 #include "win.h"
@@ -26,6 +26,7 @@ static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
 static unsigned short frames[2][AA_WIDTH * AA_HEIGHT];
 static int front, displayed, pressed, night;
 static unsigned media_keys;
+static enum LabPlayback playback;
 static struct Controls {
     int night_changed, resume, tick, count;
     DWORD down_at;
@@ -84,6 +85,7 @@ static void show(enum View next)
         pending.count = pressed = 0;
     if (view == OFF) {
         media_keys = 0;
+        playback = LAB_UNREPORTED;
         pending = (struct Controls){0};
     }
     LeaveCriticalSection(&ui);
@@ -207,7 +209,7 @@ int projection_draw(unsigned short *pixels)
         memcpy(pixels, frames[front], sizeof(frames[front]));
     else
         lab_set_phone(pending.resume || view == WAITING ? LAB_PHONE_WAITING : view == NATIVE ? LAB_PHONE_READY :
-                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE, media_keys);
+                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE, media_keys, playback);
     LeaveCriticalSection(&ui);
     return displayed;
 }
@@ -273,14 +275,29 @@ void projection_volume(void)
     LeaveCriticalSection(&ui);
 }
 
+static void redraw_dashboard(void)
+{
+    if ((view == NATIVE || view == RETRY) && !PostMessageW(window, LAB_FRAME, 0, 0))
+        failed = 1;
+}
+
 void plat_media_keys(unsigned mask)
 {
     EnterCriticalSection(&ui);
     pending.key = 0;
     media_keys = mask;
     LeaveCriticalSection(&ui);
-    if ((view == NATIVE || view == RETRY) && !PostMessageW(window, LAB_FRAME, 0, 0))
-        failed = 1;
+    redraw_dashboard();
+}
+
+void plat_playback(unsigned state)
+{
+    EnterCriticalSection(&ui);
+    int changed = playback != state;
+    playback = (enum LabPlayback)state;
+    LeaveCriticalSection(&ui);
+    if (changed)
+        redraw_dashboard();
 }
 
 void projection_media(unsigned slot)
@@ -301,7 +318,7 @@ void projection_resume(void)
     EnterCriticalSection(&ui);
     if (view == NATIVE || view == RETRY) {
         pending.resume = 1;
-        lab_set_phone(LAB_PHONE_WAITING, 0);
+        lab_set_phone(LAB_PHONE_WAITING, 0, playback);
         SetEvent(wake);
     }
     LeaveCriticalSection(&ui);
