@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from aa_phone import MEDIA, MIC, SPEECH, SYSTEM, Session, fields, make_identity
+from aa_phone import MEDIA, MIC, SPEECH, SYSTEM, Session, make_identity
 from aausb import prepare_guest
 from aoa_peer import Phone
 from boot import expect_screen, insert_stick, rpc, tap, wait_ticks, wait_uart
@@ -117,9 +117,7 @@ def run(qemu, image, directory, *, volume=False):
                 tap(vm, 588, 300)
             session.open_channel(MIC)
             queue_mix(session, frequencies, speech_first=True)
-            session.send(MIC, 0x8005, b"\x08\x01")
-            if fields(session.expect(MIC, 0x8006)).get(1) != 0:
-                raise RuntimeError("The head unit could not open the microphone")
+            session.microphone(True)
             stall_microphone(vm, log)
             start = position()
             tap(vm, 702, 195)

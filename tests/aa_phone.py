@@ -192,9 +192,19 @@ class Session:
         codes = tuple(value for number, value in _pairs(services[0][4]) if number == 1)
         _require(codes == PHONE_KEYS, f"Unexpected phone keys: {codes}")
 
-    def open_channel(self, channel):
+    def open_channel(self, channel, *, allow_mic=False):
         self.send(channel, 7, bytes((0x08, 0, 0x10, channel)), control=True)
-        _require(fields(self.expect(channel, 8, control=True)).get(1) == 0, f"Channel {channel} did not open")
+        reply = self.expect(channel, 8, control=True, allow_mic=allow_mic)
+        _require(fields(reply).get(1) == 0, f"Channel {channel} did not open")
+
+    def ping(self, *, allow_mic=False):
+        self.send(CONTROL, 11, b"\x08\x01")
+        _require(fields(self.expect(CONTROL, 12, allow_mic=allow_mic)).get(1) == 1, "Wrong ping response")
+
+    def microphone(self, opened):
+        self.send(MIC, 0x8005, bytes((8, opened)))
+        reply = fields(self.expect(MIC, 0x8006, allow_mic=not opened))
+        _require(reply.get(1) == 0, "Microphone request refused")
 
     def open_input(self, keys=()):
         self.open_channel(INPUT)

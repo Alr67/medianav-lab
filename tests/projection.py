@@ -240,9 +240,7 @@ def test_audio(session):
     session.start_media(SPEECH)
     session.open_channel(MIC)
     session.send_media(SPEECH, struct.pack("<40h", *([4096] * 20 + [-4096] * 20)) * 200)
-    session.send(MIC, 0x8005, b"\x08\x01")
-    if fields(session.expect(MIC, 0x8006)).get(1) != 0:
-        raise RuntimeError("The head unit could not open the microphone")
+    session.microphone(True)
     # Each USB write carries two timestamped chunks of 16 kHz, 16-bit mono.
     samples = bytearray()
     start = None
@@ -266,6 +264,57 @@ def test_audio(session):
         if i % 1024 >= 32 and sample != period[i % 32] + (i // 1024) * 16:
             raise RuntimeError(f"Unexpected microphone sample at {i}")
     print("Matched 12 pairs of microphone packets during playback", flush=True)
+
+
+def test_voice(vm, session, log):
+    """Keep local voice warmup distinct from permission to send microphone packets."""
+    closed = b"LAB projection microphone closed\n"
+    sound = b"LAB core microphone: first sound"
+    closes = log.read_bytes().count(closed)
+    starts = log.read_bytes().count(sound)
+
+    def quiet(when):
+        wait_ticks(vm, 384)  # More than five microphone pairs if capture were forwarded.
+        session.ping()  # Any intervening microphone data fails this reply.
+        print(f"Matched no microphone data {when}", flush=True)
+
+    def listen():
+        session.microphone(True)
+        first = session.expect(MIC, 0)
+        if len(first) != 1028 or not any(first[8:]):
+            raise RuntimeError("Expected the first half of a fresh microphone pair")
+
+    session.send(CONTROL, 17, b"\x08\x01")  # Voice session starts.
+    wait_uart(log, sound, count=starts + 1, vm=vm)
+    quiet("during voice warmup")
+    listen()
+    session.microphone(False)
+    quiet("after microphone close during voice")
+    if log.read_bytes().count(closed) != closes:
+        raise RuntimeError("Explicit microphone close stopped the voice warmup")
+    listen()
+    session.send(MIC, 9, control=True)
+    session.ping(allow_mic=True)  # Channel close has no reply. Drain packets already in flight.
+    quiet("after channel close")
+    session.send(MIC, 0x8005, b"\x08\x01")  # A late request on the closed channel.
+    quiet("after a stale microphone request")
+    session.open_channel(MIC)
+    quiet("after channel reopen without a new request")
+    listen()
+    session.open_channel(MIC, allow_mic=True)
+    quiet("after a duplicate channel open")
+    if log.read_bytes().count(closed) != closes:
+        raise RuntimeError("The voice session lost its local microphone warmup")
+    listen()
+    session.microphone(False)
+    session.send(CONTROL, 17, b"\x08\x02")
+    wait_uart(log, closed, count=closes + 1, vm=vm)
+    quiet("after voice end")
+    listen()
+    session.send(MIC, 9, control=True)
+    session.ping(allow_mic=True)
+    wait_uart(log, closed, count=closes + 2, vm=vm)
+    quiet("after channel close outside a voice session")
 
 
 def stall_microphone(vm, log):
@@ -429,10 +478,10 @@ def run(qemu, image, directory, loss):
         test_audio(session)
         # Close between the two microphone messages carried by one USB transfer.
         session.expect(MIC, 0)
-        session.send(MIC, 0x8005, b"\x08\x00")
-        if fields(session.expect(MIC, 0x8006, allow_mic=True)).get(1) != 0:
-            raise RuntimeError("The head unit could not close the microphone")
+        session.microphone(False)
         wait_uart(log, b"LAB projection microphone closed\n", count=2)
+        if not stalled:
+            test_voice(vm, session, log)
         session.goodbye()
         rpc(vm, "device_del", id="peer")
         expect_hangup(replug)

@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from aa_phone import (CONTROL, INPUT, MEDIA, NAVIGATION, PHONE_KEYS, PLAYBACK, SPEECH, Session,
+from aa_phone import (INPUT, MEDIA, NAVIGATION, PHONE_KEYS, PLAYBACK, SPEECH, Session,
                       decode_key, decode_touch, fields, make_identity)
 from aausb import prepare_guest
 from aoa_peer import Phone
@@ -131,10 +131,6 @@ class DemoPhone(Session):
             self.ping()
         choice, self.choice = self.choice, None
         return choice
-
-    def ping(self):
-        self.send(CONTROL, 11, b"\x08\x01")
-        self.expect(CONTROL, 12)
 
 
 def check_screen(vm, directory, index):

@@ -26,7 +26,7 @@
      int voice, mic_open, night, night_sensor;
      int native;             /* the unit shows its own screen */
 +    unsigned phone_keys;
-+    int input_open, playback_open;
++    int input_open, playback_open, mic_channel;
      int bad_run;            /* damaged records in a row */
      unsigned long video_frames;
 @@ -365,4 +368,5 @@
@@ -46,7 +46,13 @@
 +    pb_end(&w, svc);
 
      pb_string(&w, 2, "AndroidAutoHope");    /* make */
-@@ -591,5 +601,15 @@
+@@ -565,4 +575,5 @@
+     case MED_MIC_REQ:
++        if (ch != AA_CH_MIC || !st.mic_channel) return 0;
+         st.mic_open = (int)pb_get(b, n, 1, 0);
+         mic_len = 0;
+         mic_time = 0;
+@@ -591,5 +602,19 @@
      if (ch == AA_CH_CONTROL) return control_msg(id, p, n);
      if (flags & F_CONTROL) {
 -        if (id == CTL_OPEN_REQ) {
@@ -58,12 +64,16 @@
 +                st.input_open = id == CTL_OPEN_REQ;
 +                st.phone_keys = 0;
 +                plat_phone_keys(0);
++            } else if (ch == AA_CH_MIC) {
++                st.mic_channel = id == CTL_OPEN_REQ;
++                st.mic_open = 0;
++                plat_mic(st.voice);  /* A voice session can warm up capture without sending audio. */
 +            }
 +            if (id == CTL_CLOSE) return 0;
 +
              plat_log("ch %d: opened", ch);
              return send_varint(ch, F_CONTROL, CTL_OPEN_RESP, 1, 0);
-@@ -599,6 +619,18 @@
+@@ -599,6 +624,18 @@
      }
      switch (ch) {
 +    case AA_CH_PLAYBACK:
@@ -83,13 +93,13 @@
 +        }
          break;
      case AA_CH_SENSOR:
-@@ -778,4 +810,5 @@
+@@ -778,4 +815,5 @@
      if (!(flags & F_LAST)) return 0;
      if (msg[ch].overflow) {
 +        if (ch == AA_CH_PLAYBACK) plat_playback(0);
          plat_log("ch %d: message dropped, incomplete or over %lu bytes", ch, (unsigned long)msg[ch].cap);
          /* The phone sends no more picture or sound until the last one is acknowledged. */
-@@ -954,4 +987,21 @@
+@@ -954,4 +992,21 @@
  }
 
 +void aa_phone_key(unsigned slot, int down)
