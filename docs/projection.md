@@ -1,8 +1,8 @@
 # Try wired projection in Windows CE
 
-Use a simulated phone to test the [Media Nav Android Auto core](https://github.com/EllieCZSK/medianav-android-auto/tree/2104a4322d5b96d3e65e9abd85e091792e55397d) on a PC. Tap the projected screen, hear a test tone, interrupt the cable and reconnect without rebooting Windows CE. The phone renders the lab's own French controls. No Android device, Google app, host microphone or physical USB port participates.
+Use a simulated phone to test the [Media Nav Android Auto core](https://github.com/EllieCZSK/medianav-android-auto/tree/2104a4322d5b96d3e65e9abd85e091792e55397d) on a PC. Switch between projection and the lab radio, hear a test tone, interrupt the cable and reconnect without rebooting Windows CE. The phone renders the lab's own French controls. No Android device, Google app, host microphone or physical USB port participates.
 
-![Windows CE showing the lab phone's first projected screen with sound and disconnect controls](projection.png)
+![The simulated phone in CE with Voir le poste, Tester le son and Simuler la coupure](projection.png)
 
 *QEMU capture after software decoding in the guest. The phone sends H.264 frames and receives touch events over the virtual USB cable.*
 
@@ -32,8 +32,13 @@ With existing checkouts, set `BEARSSL`, `H264BSD`, `AA`, `RETRO` and `WINCE_SDK`
 Start at low speaker volume. Wait for **Téléphone simulé**. The first boot includes a pause while CE prepares the USB driver.
 
 1. Choose **Tester le son**. The waveform changes and the phone sends half a second of 400 Hz audio. Choose **Rejouer le son** to repeat.
-2. Choose **Simuler la coupure**. The dashboard reappears. The phone reconnects automatically on the same port. Look for **De retour !** and the green button.
-3. Choose **Retour au poste**. The phone ends the session and CE reads a marker from a separate read-only USB stick. The lab dashboard stays available. Close the QEMU window to finish.
+2. Choose **Voir le poste → Radio → FM 103,2**. The phone stays connected. Touch **Android Auto** in the top bar to see the last phone screen again. You can repeat this switch.
+3. Choose **Simuler la coupure**. The dashboard reappears without the phone shortcut. The phone reconnects automatically on the same port. Look for **De retour !** and the green button.
+4. Choose **Terminer**. The phone ends the session and CE reads a marker from a separate read-only USB stick. The dashboard still shows **FM 103,2**. Choose **Quitter** or close the QEMU window to finish.
+
+![The lab dashboard showing FM 103,2 selected and an Android Auto shortcut next to Quitter](projection-radio.png)
+
+During **Reprise...**, the dashboard stays usable until a new picture arrives. CE asks for a fresh stream once if the phone takes too long. If the second attempt also times out, choose **Réessayer**. Changing screens leaves the phone audio channels open. The lab radio simulates presets and produces no FM sound.
 
 The guest borrows the emulated EHCI controller. **Use these binaries only inside the disposable emulator.** The harness supplies its own application and test driver on a temporary eMMC. It provides no vehicle installation path.
 
@@ -50,8 +55,8 @@ make test-projection-demo IMAGE=private/NK.bin
 | --- | --- |
 | `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
-| `test-projection` | Two sessions in one boot. The test verifies the client identity and seven services, checks every displayed pixel of one IDR and two dependent P pictures, and receives taps and a swipe. It also checks the day/night setting, audio, microphone closure on unplug, the retained radio preset, reconnection, orderly shutdown and an unchanged USB disk. |
-| `test-projection-demo` | The four full phone screens span multiple transfers. Automated taps exercise both buttons before and after the interruption. The host checks distinctive pixels, two recorded tones and storage handback. Captures appear in `build/screenshots/phone-*.ppm`. |
+| `test-projection` | Two sessions in one boot. The test checks the client identity, seven services, whole-screen pixels, taps, a swipe and day/night changes. It exercises late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. It also verifies microphone closure on unplug during video, the retained radio preset, reconnection, orderly shutdown and an unchanged USB disk. |
+| `test-projection-demo` | The four phone screens span multiple transfers. Automated taps switch to the radio and back before and after the interruption. The host checks distinctive pixels, two recorded tones, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
 
 For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=rom python3 -B tests/phone_demo.py build/qemu/qemu-system-mipsel private/NK.bin --display --check`. The WAV checks run in headless mode.
 
@@ -61,13 +66,15 @@ For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=r
 | --- | --- |
 | [Simulated phone](../tests/aa_phone.py) | Python's TLS server checks the guest certificate. Both identities are generated for one run and removed with the temporary directory. The server key stays on the host. |
 | [QEMU accessory](../rom/usb-lab-aoa.c) | The optional `chardev` carries a four-byte big-endian size followed by 1 to 16,384 bytes. Each attachment gets its own private socket pair. No network listener is opened. |
-| [CE adapter](../tests/projection_wince.c) | The upstream USB driver, protocol core, BearSSL, audio module and [software video adapter](../projection/video.c) run as MIPS code. The adapter returns control to the lab dashboard on focus loss or disconnect. |
+| [CE adapter](../tests/projection_wince.c) | The upstream USB driver, protocol core, BearSSL, audio module and [software video adapter](../projection/video.c) run as MIPS code. The dashboard requests video focus through `aa_video_focus`. CE sends keep-alive pings even while the radio is visible. |
 | [Audio clock experiment](../third_party/medianav-android-auto/ce-audio.patch) | GNU patch writes a build-only copy of `audio.c`. The first speech or alert packet opens the 48 kHz media output before playing 16 kHz audio. The upstream checkout and [baseline test](development.md#test-simultaneous-speech-and-microphone-audio-in-ce) stay unchanged. |
 
 With speech first, the original code selected a 16 kHz clock in the guest and the microphone sequence failed at sample 1,056. The patched test sends speech first without a dummy media packet. It checks 12 pairs of microphone messages for timing and continuity against a synthetic signal. The WAV output must also contain the expected 400 Hz tone.
 
 ## Limits
 
-This is a controlled interoperability fixture. Only use the generated peer and trusted media. The upstream guest core does not verify the phone's certificate chain. This setup cannot establish trust with a real phone. The decoder expects complete 800 × 480 Baseline access units in Annex B format with limited-range BT.601 colour and in-band SPS/PPS at the start. The checks advance at test speed and give no evidence of sustained 30 fps playback.
+This is a controlled interoperability fixture. Only use the generated peer and trusted media. The upstream guest core does not verify the phone's certificate chain. This setup cannot establish trust with a real phone.
+
+The decoder expects complete 800 × 480 Baseline access units in Annex B format with limited-range BT.601 colour. After a focus change it needs fresh SPS/PPS parameters, either separately or with the first IDR keyframe. It skips dependent pictures that arrive too early. The protocol acknowledges decoding or discarding a message before CE paints the screen. Acknowledgement rates alone cannot establish sustained 30 fps playback.
 
 The [Google Desktop Head Unit](https://developer.android.com/training/cars/testing/dhu) emulates the car side. Here the CE guest fills that role, so the lab supplies a phone-side test peer. Google Maps, voice recognition, actual calls, LG's radio, hardware decoding, the amplifier and camera priority remain untested. Keep the kernel, credentials, private captures and logs out of public commits.

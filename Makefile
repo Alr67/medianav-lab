@@ -14,7 +14,7 @@ QEMU ?= build/qemu/qemu-system-mipsel
 APP := app/lab.c app/raster.c
 HEADERS := app/lab.h app/raster.h third_party/font/glyphs.inc
 CFLAGS_LAB := -std=c11 -O2 -Wall -Wextra -Werror -Iapp
-EXPORTS := lab_reset lab_set_player lab_tap lab_volume lab_showing_gps web_gps web_pixels web_control
+EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing_gps web_gps web_pixels web_control
 
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \

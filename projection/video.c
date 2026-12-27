@@ -63,18 +63,35 @@ int video_reset(VideoDecoder *decoder)
     return start(decoder);
 }
 
-int video_decode(VideoDecoder *decoder, u8 *data, u32 size, u16 *pixels)
+/* nal_unit_type of the NAL unit at the next Annex B start code, or 0. */
+static unsigned nal_type(const u8 *data, u32 size)
+{
+    u32 i = 0;
+    while (i < size && !data[i])
+        ++i;
+    return i + 1 < size && data[i] == 1 ? data[i + 1] & 31 : 0;
+}
+
+enum VideoResult video_decode(VideoDecoder *decoder, u8 *data, u32 size, u16 *pixels)
 {
     if (!decoder || decoder->state == FAILED)
-        return 0;
+        return VIDEO_ERROR;
     storage_t *storage = &decoder->storage;
     int need_idr = decoder->state == NEED_IDR;
     decoder->state = FAILED;
     if (!data || !pixels || size < 4 || data[0] || data[1] ||
         !(data[2] == 1 || (!data[2] && data[3] == 1)))
-        return 0;
-    int headers = 0;
+        return VIDEO_ERROR;
+    int headers = 0, config = 0, slice = 0;
     while (size) {
+        unsigned type = nal_type(data, size);
+        if (type == 1 && need_idr && !slice) {
+            /* Depends on a picture we never decoded: drop it unparsed. */
+            decoder->state = NEED_IDR;
+            return VIDEO_WAIT;
+        }
+        config |= type == 7 || type == 8;
+        slice |= type == 1 || type == 5;
         u32 used = 0;
         u32 result = h264bsdDecode(storage, data, size, 0, &used);
         if (result == H264BSD_HDRS_RDY) {
@@ -85,25 +102,29 @@ int video_decode(VideoDecoder *decoder, u8 *data, u32 size, u16 *pixels)
                 h264bsdPicHeight(storage) != HEIGHT / 16 ||
                 storage->activeSps->frameCroppingFlag || h264bsdVideoRange(storage) ||
                 (matrix != 2 && matrix != 5 && matrix != 6))
-                return 0;
+                return VIDEO_ERROR;
             headers = 1;
             continue;
         }
         if (!used || used > size)
-            return 0;
+            return VIDEO_ERROR;
         if (result == H264BSD_PIC_RDY && used == size) {
             u32 id, idr, errors;
             u8 *yuv = h264bsdNextOutputPicture(storage, &id, &idr, &errors);
             if (!yuv || errors || (need_idr && (!headers || !idr)))
-                return 0;
+                return VIDEO_ERROR;
             rgb565(yuv, pixels);
             decoder->state = PLAYING;
-            return 1;
+            return VIDEO_FRAME;
         }
         if (result != H264BSD_RDY)
-            return 0;
+            return VIDEO_ERROR;
         data += used;
         size -= used;
     }
-    return 0;
+    /* A slice that did not complete its picture is a truncated access unit. */
+    if (!config || slice)
+        return VIDEO_ERROR;
+    decoder->state = need_idr ? NEED_IDR : PLAYING;
+    return VIDEO_WAIT;
 }

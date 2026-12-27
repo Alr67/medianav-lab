@@ -12,7 +12,9 @@ static HWND window;
 static HANDLE mutex, port;
 static VideoDecoder *decoder;
 static unsigned short frame[AA_WIDTH * AA_HEIGHT];
-static int projected, have_frame, pressed, night, failed;
+static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
+static DWORD waiting_since;
+static int retried, pressed, night, failed;
 
 void core_lock(void) { WaitForSingleObject(mutex, INFINITE); }
 void core_unlock(void) { ReleaseMutex(mutex); }
@@ -48,42 +50,105 @@ int plat_usb_write(const uint8_t *data, size_t length)
     return 0;
 }
 
+/* Notifications carry no frame or session pointer. The UI reads the latest
+   state under the same lock, even when older notifications are still queued. */
+static void show(enum View next)
+{
+    view = next;
+    if (view != PROJECTED)
+        pressed = 0;
+    if (!PostMessageW(window, LAB_FRAME, 0, 0))
+        failed = 1;
+}
+
+static void wait_picture(int retry)
+{
+    waiting_since = GetTickCount();
+    retried = retry;
+    show(WAITING);
+}
+
 void plat_show(int on)
 {
-    projected = on;
     if (!on) {
-        have_frame = pressed = 0;
         if (!video_reset(decoder))
             failed = 1;
-        if (!PostMessageW(window, LAB_FRAME, 0, 0))
-            failed = 1;
+        show(port ? NATIVE : OFF);
+    } else if (view != PROJECTED && view != WAITING) {
+        wait_picture(0);
     }
+}
+
+void projection_resume(void)
+{
+    core_lock();
+    if (port && (view == NATIVE || view == RETRY)) {
+        wait_picture(0);
+        aa_video_focus(1);
+    }
+    core_unlock();
+}
+
+void projection_tick(void)
+{
+    core_lock();
+    if (port) {
+        aa_tick();
+        if (view == WAITING && GetTickCount() - waiting_since >= 2000) {
+            /* The phone starts a new stream on focus gain. Try once automatically. */
+            aa_video_focus(0);
+            if (!video_reset(decoder))
+                failed = 1;
+            if (retried) {
+                show(RETRY);
+            } else {
+                wait_picture(1);
+                aa_video_focus(1);
+            }
+        }
+    }
+    core_unlock();
 }
 
 int plat_video(const uint8_t *data, size_t length)
 {
     /* h264bsd removes emulation-prevention bytes in place. */
     static unsigned char writable[AA_VIDEO_MSG_MAX];
-    if (length > sizeof(writable))
-        return 1;
-    memcpy(writable, data, length);
-    if (!video_decode(decoder, writable, length, frame)) {
-        NKDbgPrintfW(L"LAB projection FAIL decoding %u bytes\n", (unsigned)length);
+    if (view != WAITING && view != PROJECTED)
+        return 0; /* Acknowledge late frames without taking over the dashboard. */
+    if (length > sizeof(writable)) {
         failed = 1;
-        return 1;
+        return 0;
     }
-    have_frame = 1;
-    if (!PostMessageW(window, LAB_FRAME, 0, 0))
-        failed = 1;
+    memcpy(writable, data, length);
+    switch (video_decode(decoder, writable, length, frame)) {
+    case VIDEO_FRAME:
+        show(PROJECTED);
+        break;
+    case VIDEO_WAIT:
+        break;
+    case VIDEO_ERROR:
+        NKDbgPrintfW(L"LAB projection rejected %u bytes\n", (unsigned)length);
+        if (!video_reset(decoder))
+            failed = 1;
+        if (view != WAITING || !retried) {
+            wait_picture(1);
+            return 1; /* Ask the upstream core for a fresh keyframe. */
+        }
+        break;
+    }
     return 0;
 }
 
 int projection_draw(unsigned short *pixels)
 {
     core_lock();
-    int visible = projected && have_frame;
+    int visible = view == PROJECTED;
     if (visible)
         memcpy(pixels, frame, sizeof(frame));
+    else
+        lab_set_phone(view == NATIVE ? LAB_PHONE_READY : view == WAITING ? LAB_PHONE_WAITING :
+                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE);
     core_unlock();
     return visible;
 }
@@ -91,7 +156,7 @@ int projection_draw(unsigned short *pixels)
 int projection_touch(int action, int x, int y)
 {
     core_lock();
-    int visible = projected && have_frame;
+    int visible = view == PROJECTED;
     if (visible && (action == AA_TOUCH_DOWN || pressed)) {
         pressed = action != AA_TOUCH_UP;
         aa_touch(action, x, y);

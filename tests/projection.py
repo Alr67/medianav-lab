@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from aa_phone import Session, fields, make_identity, MIC, SENSOR, SPEECH, VIDEO
+from aa_phone import CONTROL, MIC, SENSOR, SPEECH, VIDEO, Session, fields, make_identity
 from aausb import prepare_guest
 from aoa_peer import Phone, expect_hangup
 from boot import button, expect_screen, insert_stick, release, rpc, tap, wait_ticks, wait_uart
@@ -90,6 +90,66 @@ def expect_night(session, enabled, subscribe=False):
         raise RuntimeError("Unexpected night mode")
 
 
+def test_focus(vm, directory, session, frames, screens):
+    def resume():
+        tap(vm, 536, 46)
+        session.expect_focus(True, unsolicited=True)
+
+    def screen(name):
+        expect_screen(vm, directory, name, screens[name])
+
+    keyframe, digest = frames[0]
+    session.focus(False)
+    session.send_video(frames[1][0])  # Already in flight when the phone lost focus.
+    screen("ready")
+    for step in screens["steps"]:
+        tap(vm, *step["tap"])
+        expect_screen(vm, directory, f"dashboard after {step['tap']}", step["sha256"])
+    expect_night(session, False)
+    ping = session.expect(CONTROL, 11)
+    if not fields(ping).get(1):
+        raise RuntimeError("Missing timestamp in the head unit's keep-alive")
+    session.send(CONTROL, 12, ping)
+    resume()
+    tap(vm, 536, 46)  # A second tap must not request another stream.
+    session.send_video(frames[1][0])
+    session.send_video(frames[2][0])
+    # Send the SPS/PPS as a separate codec configuration before the SEI and IDR.
+    split = list(re.finditer(rb"\x00\x00\x00?\x01", keyframe))[2].start()
+    session.send(VIDEO, 1, keyframe[:split])
+    session.expect_ack(VIDEO)
+    screen("waiting")
+    session.send_video(keyframe[split:])
+    expect_screen(vm, directory, "projection resumed from the dashboard", digest)
+    test_touch(vm, session, 400, 200)
+
+    # A bad picture triggers the core's keyframe request, without another login.
+    session.send(VIDEO, 0, bytes(8) + b"\x00\x00\x01")
+    session.expect_focus(False, unsolicited=True)
+    session.expect_focus(True, unsolicited=True)
+    session.expect_ack(VIDEO)
+    screen("waiting")
+    session.send_video(keyframe)
+    expect_screen(vm, directory, "fresh frame after rejected picture", digest)
+
+    # Cancel a pending resume. The late IDR must leave the radio visible.
+    session.focus(False)
+    resume()
+    session.focus(False)
+    session.send_video(keyframe)
+    expect_screen(vm, directory, "cancelled resume", screens["steps"][-1]["sha256"])
+    resume()
+    # Withhold video. The unit retries once and then waits for the user.
+    session.expect_focus(False, unsolicited=True)
+    session.expect_focus(True, unsolicited=True)
+    session.expect_focus(False, unsolicited=True)
+    session.send_video(keyframe)
+    screen("retry")
+    resume()
+    session.send_video(keyframe)
+    expect_screen(vm, directory, "projection after manual retry", digest)
+
+
 def test_audio(session):
     session.start_media(SPEECH)
     session.open_channel(MIC)
@@ -130,7 +190,7 @@ def run(qemu, image, directory):
     wav = directory / "sound.wav"
     command = board_command(qemu, kernel, disk, False, audio="wav,path=" + str(wav).replace(",", ",,"),
                             mic_tone=True)
-    home, display, day, radio, preset = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--projection"]))
+    screens = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--projection"]))
     frames = pictures(directory)
     log = directory / "uart.log"
     with (Phone() as phone, Phone("replug") as replug, log.open("wb") as stream,
@@ -140,7 +200,7 @@ def run(qemu, image, directory):
         session = Session(phone, context)
         session.connect()
         print("Matched version, TLS client identity and seven services", flush=True)
-        expect_screen(vm, directory, "dashboard", home["sha256"])
+        expect_screen(vm, directory, "dashboard", screens["home"])
         expect_night(session, True, subscribe=True)
         session.open_input()
         session.start_video()
@@ -150,25 +210,19 @@ def run(qemu, image, directory):
             session.send_video(data)
             expect_screen(vm, directory, f"projected frame {i}", digest)
         swipe(vm, session)
-        session.focus(False)
-        expect_screen(vm, directory, "dashboard on focus change", home["sha256"])
-        for step in (display, day, radio):
-            tap(vm, *step["tap"])
-            expect_screen(vm, directory, f"dashboard after {step['tap']}", step["sha256"])
-        expect_night(session, False)
-        session.focus(True)
-        session.send_video(frames[0][0])
-        expect_screen(vm, directory, "projection resumed", frames[0][1])
+        test_focus(vm, directory, session, frames, screens)
         test_audio(session)
         # Pull the cable with the mic open and a video ACK still outstanding.
+        marker = b"LAB core video: keyframe"
+        count = log.read_bytes().count(marker)
         session.send(VIDEO, 0, bytes(8) + frames[0][0])
-        wait_uart(log, b"LAB core video: keyframe", count=3, interval=0.001)
+        wait_uart(log, marker, count=count + 1, interval=0.001)
         rpc(vm, "device_del", id="peer")
         wait_uart(log, b"LAB projection disconnect 1167\n")
         wait_uart(log, b"LAB projection microphone closed\n")
-        expect_screen(vm, directory, "restored radio after unplug", radio["sha256"])
-        tap(vm, *preset["tap"])
-        expect_screen(vm, directory, "working radio control", preset["sha256"])
+        expect_screen(vm, directory, "restored radio after unplug", screens["radio"])
+        tap(vm, 400, 300)
+        expect_screen(vm, directory, "working radio control", screens["preset"])
 
         wait_uart(log, b"LAB AAU attach peer\n", count=2)
         rpc(vm, "device_add", **replug.device())
@@ -189,7 +243,7 @@ def run(qemu, image, directory):
         wait_uart(log, b"LAB AAU attach stick\n")
         insert_stick(vm, stick)
         wait_uart(log, b"LAB projection OK\n")
-        expect_screen(vm, directory, "selected preset after goodbye", preset["sha256"])
+        expect_screen(vm, directory, "selected preset after goodbye", screens["preset"])
     guest_io.check_speech(wav)
     if guest_io.sha256(stick) != before:
         raise RuntimeError("The read-only USB image changed")

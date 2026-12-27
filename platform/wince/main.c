@@ -4,6 +4,7 @@
 #include "lab.h"
 #ifdef LAB_PROJECTION
 #include "projection_wince.h"
+enum { PROJECTION_TIMER = 3 };
 #endif
 #ifdef LAB_GPS
 #include "gps.h"
@@ -214,6 +215,8 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
 #ifdef LAB_PROJECTION
             if (lab_night() != night)
                 projection_night(lab_night());
+            if (action == LAB_RESUME_PHONE)
+                projection_resume();
 #endif
             if (action == LAB_QUIT) {
                 DestroyWindow(hwnd);
@@ -233,6 +236,10 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         return 0;
     }
     case WM_TIMER:
+#ifdef LAB_PROJECTION
+        if (wparam == PROJECTION_TIMER)
+            projection_tick();
+#endif
 #ifdef LAB_GPS
         if (wparam == GPS_TIMER && lab_showing_gps() && poll_gps(hwnd)) {
             lab_draw(pixels);
@@ -262,6 +269,9 @@ static long window_proc(Handle hwnd, unsigned message, unsigned wparam, long lpa
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
+#ifdef LAB_PROJECTION
+        KillTimer(hwnd, PROJECTION_TIMER);
+#endif
 #ifdef LAB_GPS
         stop_gps(hwnd);
 #endif
@@ -319,14 +329,18 @@ int WinMain(Handle instance, Handle previous, wchar_t *command, int show)
     if (!window)
         goto cleanup;
 #ifdef LAB_PROJECTION
-    if (!projection_start(window)) {
-        NKDbgPrintfW(L"LAB projection FAIL thread\n");
+    if (!SetTimer(window, PROJECTION_TIMER, 1000, NULL) || !projection_start(window)) {
+        NKDbgPrintfW(L"LAB projection FAIL startup\n");
         DestroyWindow(window);
         goto cleanup;
     }
 #endif
     while ((status = GetMessageW(&msg, NULL, 0, 0)) > 0)
         DispatchMessageW(&msg);
+#ifdef LAB_PROJECTION
+    if (!status)
+        NKDbgPrintfW(L"LAB projection quit\n");
+#endif
     if (window)
         DestroyWindow(window);
 

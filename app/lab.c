@@ -4,8 +4,7 @@
 
 enum Page { HOME, RADIO, MEDIA, DISPLAY_SETTINGS, PAGE_COUNT, POSITION };
 enum Action {
-    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT,
-    FIRST_PAGE_ACTION
+    GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT, PHONE
 };
 enum Icon { HOUSE, RECEIVER, PLAYER, SUN, SPEAKER, PAUSE, RIGHT, MARK };
 
@@ -32,6 +31,7 @@ static const char *const presets[] = {"FM 88,4", "FM 94,7", "FM 103,2"};
 static struct {
     enum Page page;
     enum LabPlayer player;
+    enum LabPhone phone;
     enum LabGps gps;
     LabPosition position;
     int volume, preset, playing, daylight, mkv;
@@ -46,6 +46,7 @@ void lab_reset(void)
     state.playing = 0;
     state.daylight = 0;
     state.player = LAB_SIMULATED;
+    state.phone = LAB_NO_PHONE;
     state.gps = LAB_GPS_OFF;
     state.mkv = 0;
 }
@@ -53,6 +54,16 @@ void lab_reset(void)
 void lab_set_player(enum LabPlayer player)
 {
     state.player = player;
+}
+
+void lab_set_phone(enum LabPhone phone)
+{
+    state.phone = phone;
+}
+
+static int first_page_action(void)
+{
+    return PHONE + (state.phone != LAB_NO_PHONE);
 }
 
 void lab_set_gps(enum LabGps status, const LabPosition *position)
@@ -102,11 +113,15 @@ int lab_control(int index, LabControl *control)
             *control = (LabControl){bounds, right ? "Augmenter le volume de démo" : "Baisser le volume de démo", -1};
     } else if (index == QUIT) {
         *control = (LabControl){{652, 19, 124, 54}, "Quitter", -1};
+    } else if (index == PHONE && state.phone) {
+        *control = (LabControl){{435, 19, 198, 54},
+                                state.phone == LAB_PHONE_WAITING ? "Reprise..." :
+                                state.phone == LAB_PHONE_RETRY ? "Réessayer" : "Android Auto", -1};
     } else {
         int action;
-        if (index < FIRST_PAGE_ACTION)
+        if (index < first_page_action())
             return 0;
-        action = index - FIRST_PAGE_ACTION;
+        action = index - first_page_action();
         switch (state.page) {
         case HOME:
             if (action == 0)
@@ -155,10 +170,12 @@ enum LabAction lab_tap(int x, int y)
             continue;
         if (action == QUIT)
             return LAB_QUIT;
+        if (action == PHONE && state.phone)
+            return state.phone == LAB_PHONE_WAITING ? LAB_NONE : LAB_RESUME_PHONE;
         if (action <= GO_DISPLAY)
             state.page = (enum Page)action;
         else if (usb_page()) {
-            if (action == FIRST_PAGE_ACTION)
+            if (action == first_page_action())
                 return state.mkv ? LAB_PLAY_MKV : LAB_PLAY_AVI;
             state.mkv = action == SIDE_RIGHT;
             state.player = LAB_USB_READY;
@@ -167,15 +184,15 @@ enum LabAction lab_tap(int x, int y)
         else if (action == SIDE_RIGHT)
             state.volume += state.volume < 10;
         else if (state.page == HOME)
-            state.page = action == FIRST_PAGE_ACTION ? RADIO : POSITION;
+            state.page = action == first_page_action() ? RADIO : POSITION;
         else if (state.page == POSITION)
             state.page = HOME;
         else if (state.page == RADIO)
-            state.preset = action - FIRST_PAGE_ACTION;
+            state.preset = action - first_page_action();
         else if (state.page == MEDIA)
             state.playing = !state.playing;
         else if (state.page == DISPLAY_SETTINGS)
-            state.daylight = action - FIRST_PAGE_ACTION;
+            state.daylight = action - first_page_action();
         return LAB_NONE;
     }
     return LAB_NONE;
@@ -258,9 +275,19 @@ static void header(void)
     icon(MARK, 48, 45, p->accent);
     text(89, 46, TITLE, "Media Nav Lab", p->ink);
     text(90, 67, CAPTION, "PROTOTYPE TACTILE", p->low);
-    round_fill((LabRect){464, 26, 169, 40}, 20, p->tint);
-    disk(484, 45, 4, p->accent);
-    text(499, 51, CAPTION, state.player ? "DÉMO AVEC USB" : "DÉMO SANS SON", p->accent);
+    if (state.phone) {
+        LabControl phone;
+        lab_control(PHONE, &phone);
+        int waiting = state.phone == LAB_PHONE_WAITING;
+        Color ink = waiting ? p->low : p->on_accent;
+        round_fill(phone.bounds, 11, waiting ? p->raised : p->accent);
+        text(451, 52, BUTTON, phone.label, ink);
+        icon(RIGHT, 606, 46, ink);
+    } else {
+        round_fill((LabRect){464, 26, 169, 40}, 20, p->tint);
+        disk(484, 45, 4, p->accent);
+        text(499, 51, CAPTION, state.player ? "DÉMO AVEC USB" : "DÉMO SANS SON", p->accent);
+    }
     LabControl quit;
     lab_control(QUIT, &quit);
     round_fill(quit.bounds, 11, p->raised);
@@ -288,7 +315,7 @@ static void decorative_signal(void)
 static void action_button(int index, LabControl control)
 {
     LabRect r = control.bounds;
-    int highlighted = control.selected == 1 || (state.page == HOME && index == FIRST_PAGE_ACTION) ||
+    int highlighted = control.selected == 1 || (state.page == HOME && index == first_page_action()) ||
                       state.page == POSITION || state.page == MEDIA;
     Color ink = highlighted ? p->on_accent : p->ink;
 
@@ -397,7 +424,7 @@ static void primary(void)
     default:
         break;
     }
-    for (int i = FIRST_PAGE_ACTION; lab_control(i, &control); i++)
+    for (int i = first_page_action(); lab_control(i, &control); i++)
         action_button(i, control);
 }
 

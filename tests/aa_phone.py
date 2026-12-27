@@ -134,8 +134,9 @@ class Session:
         _require(len(payload) >= 2, "Guest message without an id")
         return channel, bool(flags & _CHANNEL_CONTROL), int.from_bytes(payload[:2], "big"), payload[2:]
 
-    def expect(self, channel, msg_id, control=False):
+    def expect(self, channel, msg_id, control=False, *, interactive=False):
         """The body of the next message, which must be this one."""
+        deadline = time.monotonic() + self.timeout
         while True:
             got_channel, got_control, got_id, body = self.recv()
             if (got_channel, got_id, got_control) == (channel, msg_id, control):
@@ -144,6 +145,8 @@ class Session:
                      f"Expected channel {channel} message {msg_id:#06x}, got channel {got_channel} "
                      f"message {got_id:#06x}, control {got_control}")
             self.send(CONTROL, 12, body)  # ping response
+            if not interactive and time.monotonic() >= deadline:
+                raise TimeoutError(f"Only pings while waiting for channel {channel} message {msg_id:#06x}")
 
     def connect(self):
         """Version exchange, TLS 1.2 with the unit's certificate verified, service discovery."""
@@ -183,7 +186,7 @@ class Session:
         config = fields(self.expect(channel, 0x8003))
         _require(config.get(1) == 2 and config.get(2, 0) >= 1 and config.get(3) == 0, f"Bad media config: {config}")
         if channel == VIDEO:
-            self._expect_focus(True)
+            self.expect_focus(True)
         self.send(channel, 0x8001, bytes((0x08, channel, 0x10, 0)))  # start: session, configuration 0
 
     def start_video(self):
@@ -192,25 +195,29 @@ class Session:
     def send_media(self, channel, payload):
         """One timestamped media message, then its acknowledgement."""
         self.send(channel, 0, struct.pack(">Q", time.monotonic_ns() // 1000) + payload)
+        self.expect_ack(channel)
+
+    def expect_ack(self, channel):
         ack = fields(self.expect(channel, 0x8004))
         _require(ack.get(1) == channel and ack.get(2) == 1, f"Bad acknowledgement: {ack}")
 
     def send_video(self, access_unit: bytes):
-        """Annex-B H.264. The first access unit carries the codec configuration (SPS, PPS) and a keyframe."""
+        """One Annex B access unit. The first IDR needs in-band or previously sent SPS/PPS."""
         self.send_media(VIDEO, access_unit)
 
     def read_touch(self):
         """(action, x, y) of the next touch report from the guest."""
         return decode_touch(self.expect(INPUT, 0x8001))
 
-    def _expect_focus(self, projected):
-        focus = fields(self.expect(VIDEO, 0x8008))
-        _require(focus.get(1) == (1 if projected else 2) and focus.get(2) == 0, f"Unexpected video focus: {focus}")
+    def expect_focus(self, projected, *, unsolicited=False, interactive=False):
+        focus = fields(self.expect(VIDEO, 0x8008, interactive=interactive))
+        _require(focus.get(1) == (1 if projected else 2) and focus.get(2) == unsolicited,
+                 f"Unexpected video focus: {focus}")
 
     def focus(self, projected: bool):
         """The phone asks for its screen, or for the unit's own (its exit button), and the unit agrees."""
         self.send(VIDEO, 0x8007, bytes((0x10, 1 if projected else 2)))
-        self._expect_focus(projected)
+        self.expect_focus(projected)
 
     def goodbye(self):
         self.send(CONTROL, 15, b"\x08\x01")

@@ -9,6 +9,7 @@ import select
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 
 from aa_phone import CONTROL, INPUT, SPEECH, Session, decode_touch, make_identity
@@ -22,21 +23,43 @@ BUILD = ROOT / "build"
 
 
 @contextmanager
-def allow_window_close(vm, check):
+def allow_window_close(vm, log, check):
+    if check:
+        yield
+        return
+    stop = threading.Event()
+
+    def watch_quit():
+        # A dashboard exit leaves CE running while the phone waits on USB.
+        marker = b"LAB projection quit\n"
+        with log.open("rb") as uart:
+            tail = b""
+            while not stop.wait(0.1):
+                tail = tail[-len(marker):] + uart.read()
+                if marker in tail:
+                    vm.terminate()
+                    return
+
+    watcher = threading.Thread(target=watch_quit)
+    watcher.start()
     try:
         yield
     except (ConnectionError, EOFError):
         # SDL can close the socket just before QEMU finishes exiting.
-        if not check:
-            try:
-                if vm.wait(timeout=2) == 0:
-                    return
-            except subprocess.TimeoutExpired:
-                pass
+        try:
+            if vm.wait(timeout=2) == 0:
+                return
+        except subprocess.TimeoutExpired:
+            pass
         raise
+    finally:
+        stop.set()
+        watcher.join()
 
 
 def buttons(x, y):
+    if 30 <= x < 245 and 19 <= y < 73:
+        return "dashboard"
     if 360 <= y < 448:
         if 30 <= x < 382:
             return "sound"
@@ -75,9 +98,14 @@ class DemoPhone(Session):
 
 
 def check_screen(vm, directory, index):
-    # The button and the taller waveform bar distinguish all four screens.
-    accent = (99, 233, 195) if index >= 2 else (145, 193, 255)
-    bar = (99, 233, 195) if index % 2 else (11, 20, 32)
+    if index == "radio":
+        # The Android Auto shortcut and the selected FM 103.2 button.
+        samples = [(445, 46, (111, 240, 204)), (344, 307, (111, 240, 204))]
+    else:
+        # The button and the taller waveform bar distinguish all four screens.
+        accent = (99, 233, 195) if index >= 2 else (145, 193, 255)
+        bar = (99, 233, 195) if index % 2 else (11, 20, 32)
+        samples = [(50, 405, accent), (643, 180, bar)]
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         ppm = capture(vm, directory)
@@ -87,11 +115,11 @@ def check_screen(vm, directory, index):
             start = (800 * y + x) * 3
             return all(abs(pixels[start + i] - c) <= 16 for i, c in enumerate(color))
 
-        if len(pixels) == 800 * 480 * 3 and near(50, 405, accent) and near(643, 180, bar):
+        if len(pixels) == 800 * 480 * 3 and all(near(*sample) for sample in samples):
             path = BUILD / "screenshots" / f"phone-{index}.ppm"
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(ppm)
-            print(f"Matched projected screen {index}", flush=True)
+            print(f"Matched screen {index}", flush=True)
             return
         time.sleep(0.1)
     raise RuntimeError(f"Missing phone screen {index}")
@@ -111,7 +139,7 @@ def run(qemu, image, directory, display, check):
     audio = "sdl" if display else "wav,path=" + str(wav).replace(",", ",,")
     command = board_command(qemu, kernel, disk, display, audio=audio)
     with (Phone() as first, Phone("replug") as second, log.open("wb") as stream,
-          first.guest(command, directory, stream, second) as vm, allow_window_close(vm, check)):
+          first.guest(command, directory, stream, second) as vm, allow_window_close(vm, log, check)):
         for i, phone in enumerate((first, second)):
             wait_uart(log, b"LAB AAU attach peer\n", count=i + 1, timeout=45, vm=vm)
             rpc(vm, "device_add", **phone.device())
@@ -124,19 +152,37 @@ def run(qemu, image, directory, display, check):
             if check:
                 check_screen(vm, directory, 2 * i)
                 tap(vm, 200, 400)
-            played = False
-            while session.wait_button(check) == "sound":
-                session.send_media(SPEECH, struct.pack("<40h", *([4096] * 20 + [-4096] * 20)) * 200)
-                session.send_video(frames[2 * i + 1])
-                if check:
-                    if played:
-                        raise RuntimeError("The exit button replayed the sound")
-                    check_screen(vm, directory, 2 * i + 1)
-                    wait_ticks(vm, 900)
-                    tap(vm, 600, 400)
+            played = resumed = False
+            while (choice := session.wait_button(check)) != "exit":
+                if choice == "dashboard":
+                    if check and (not played or resumed):
+                        raise RuntimeError("Unexpected dashboard request")
+                    session.focus(False)
+                    if check:
+                        wait_ticks(vm, 200)
+                        tap(vm, 136, 46)  # A repeated tap must leave the dashboard open.
+                        tap(vm, 300, 430)
+                        tap(vm, 400, 300)
+                        check_screen(vm, directory, "radio")
+                        tap(vm, 536, 46)
+                    session.expect_focus(True, unsolicited=True, interactive=not check)
+                    resumed = True
+                else:
+                    if check and played:
+                        raise RuntimeError("Unexpected sound request")
+                    session.send_media(SPEECH, struct.pack("<40h", *([4096] * 20 + [-4096] * 20)) * 200)
                     played = True
-            if check and not played:
-                raise RuntimeError("The sound button exited the projection")
+                index = 2 * i + int(played)
+                session.send_video(frames[index])
+                if check:
+                    check_screen(vm, directory, index)
+                    if resumed:
+                        tap(vm, 600, 400)
+                    else:
+                        wait_ticks(vm, 900)
+                        tap(vm, 136, 46)
+            if check and not resumed:
+                raise RuntimeError("The phone exited before the return from the dashboard")
             if i:
                 session.goodbye()
             rpc(vm, "device_del", id="peer")
@@ -144,13 +190,16 @@ def run(qemu, image, directory, display, check):
         wait_uart(log, b"LAB AAU attach stick\n", vm=vm)
         insert_stick(vm, stick)
         wait_uart(log, b"LAB projection OK\n", vm=vm)
-        if not check:
-            print("Close the QEMU window to finish.", flush=True)
+        if check:
+            tap(vm, 714, 46)
+            wait_uart(log, b"LAB projection quit\n", vm=vm)
+        else:
+            print("Choose Quitter or close the QEMU window to finish.", flush=True)
             vm.wait()
     if not display:
         check_speech(wav, count=2)
     if check:
-        print("PASS: four projected screens, both buttons, reconnect and USB handback")
+        print("PASS: four projected screens, radio round trips, reconnect and USB handback")
 
 
 if __name__ == "__main__":

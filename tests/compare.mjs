@@ -40,12 +40,25 @@ function screenDigest(rgb565) {
   }
   return createHash("sha256").update(header).update(pixels).digest("hex");
 }
-if (["--reference", "--projection"].includes(process.argv[2])) {
-  const steps = process.argv[2] === "--projection" ?
-    [[680, 430], [230, 300], [300, 430], [400, 300]] : taps;
-  console.log(JSON.stringify([null, ...steps].map(tap => ({
+if (process.argv[2] === "--reference") {
+  console.log(JSON.stringify([null, ...taps].map(tap => ({
     tap, sha256: screenDigest(nextFrame(tap)),
   }))));
+  process.exit(0);
+}
+if (process.argv[2] === "--projection") {
+  const home = screenDigest(nextFrame(null));
+  function withPhone(status) {
+    lab.lab_set_phone(status);
+    return screenDigest(frame());
+  }
+  const ready = withPhone(1);
+  const steps = [[680, 430], [230, 300], [300, 430]].map(tap => ({
+    tap, sha256: screenDigest(nextFrame(tap)),
+  }));
+  const waiting = withPhone(2), retry = withPhone(3), radio = withPhone(0);
+  const preset = screenDigest(nextFrame([400, 300]));
+  console.log(JSON.stringify({ home, ready, steps, waiting, retry, radio, preset }));
   process.exit(0);
 }
 if (process.argv[2] === "--gps") {

@@ -83,6 +83,19 @@ int main(void)
     tap(9);
     assert(control(9).selected == 1 && control(7).selected == 0);
     assert(draw() == dark);
+    lab_set_phone(LAB_PHONE_READY);
+    assert(strcmp(control(7).label, "Android Auto") == 0);
+    assert(lab_tap(536, 46) == LAB_RESUME_PHONE);
+    assert(control(10).selected == 1);
+    lab_set_phone(LAB_PHONE_WAITING);
+    assert(lab_tap(536, 46) == LAB_NONE);
+    tap(9);
+    assert(control(9).selected == 1 && draw() == dark);
+    lab_set_phone(LAB_PHONE_RETRY);
+    assert(lab_tap(536, 46) == LAB_RESUME_PHONE);
+    lab_set_phone(LAB_NO_PHONE);
+    assert(lab_tap(536, 46) == LAB_NONE && control(8).selected == 1);
+    tap(9);
 
     tap(2);
     assert(control(2).selected == 1);

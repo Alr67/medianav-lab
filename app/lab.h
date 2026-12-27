@@ -4,7 +4,8 @@
 
 enum { LAB_WIDTH = 800, LAB_HEIGHT = 480 };
 enum LabPlayer { LAB_SIMULATED, LAB_USB_READY, LAB_USB_MISSING, LAB_PLAYER_ERROR };
-enum LabAction { LAB_NONE, LAB_QUIT, LAB_PLAY_AVI, LAB_PLAY_MKV };
+enum LabAction { LAB_NONE, LAB_QUIT, LAB_PLAY_AVI, LAB_PLAY_MKV, LAB_RESUME_PHONE };
+enum LabPhone { LAB_NO_PHONE, LAB_PHONE_READY, LAB_PHONE_WAITING, LAB_PHONE_RETRY };
 enum LabGps { LAB_GPS_OFF, LAB_GPS_WAITING, LAB_GPS_FIX, LAB_GPS_ERROR };
 
 typedef struct {
@@ -24,6 +25,7 @@ typedef struct {
 
 void lab_reset(void);
 void lab_set_player(enum LabPlayer player);
+void lab_set_phone(enum LabPhone phone);
 void lab_set_gps(enum LabGps status, const LabPosition *position);
 int lab_showing_gps(void);
 enum LabAction lab_tap(int x, int y);
