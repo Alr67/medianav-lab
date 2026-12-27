@@ -7,6 +7,7 @@ enum Action {
     GO_HOME, GO_RADIO, GO_MEDIA, GO_DISPLAY, SIDE_LEFT, SIDE_RIGHT, QUIT, PHONE, MUTE
 };
 enum Icon { HOUSE, RECEIVER, PLAYER, SUN, SPEAKER, PAUSE, RIGHT, MARK };
+enum { MEDIA_KEYS = 7, NAVIGATION_KEY = 8 };
 
 typedef struct {
     Color base, surface, raised, edge, ink, low, accent, tint, on_accent;
@@ -32,7 +33,7 @@ static struct {
     enum Page page;
     enum LabPlayer player;
     enum LabPhone phone;
-    unsigned media_keys;
+    unsigned phone_keys;
     enum LabPlayback playback;
     enum LabGps gps;
     LabPosition position;
@@ -49,7 +50,7 @@ void lab_reset(void)
     state.daylight = 0;
     state.player = LAB_SIMULATED;
     state.phone = LAB_NO_PHONE;
-    state.media_keys = 0;
+    state.phone_keys = 0;
     state.playback = LAB_UNREPORTED;
     state.gps = LAB_GPS_OFF;
     state.mkv = 0;
@@ -60,10 +61,10 @@ void lab_set_player(enum LabPlayer player)
     state.player = player;
 }
 
-void lab_set_phone(enum LabPhone phone, unsigned media_keys, enum LabPlayback playback)
+void lab_set_phone(enum LabPhone phone, unsigned phone_keys, enum LabPlayback playback)
 {
     state.phone = phone;
-    state.media_keys = phone == LAB_PHONE_READY || phone == LAB_PHONE_RETRY ? media_keys & 7 : 0;
+    state.phone_keys = phone == LAB_PHONE_READY || phone == LAB_PHONE_RETRY ? phone_keys : 0;
     state.playback = phone && (unsigned)playback <= LAB_PAUSED ? playback : LAB_UNREPORTED;
 }
 
@@ -99,7 +100,7 @@ static int media_slot(int index)
 {
     /* Unbound keys leave a gap on screen, but the control list must be contiguous. */
     for (int slot = 0; slot < 3; ++slot)
-        if ((state.media_keys & (1u << slot)) && index-- == 0)
+        if ((state.phone_keys & (1u << slot)) && index-- == 0)
             return slot;
     return -1;
 }
@@ -145,6 +146,8 @@ int lab_control(int index, LabControl *control)
         case HOME:
             if (action == 0)
                 *control = (LabControl){{46, 276, 175, 63}, "Voir la radio", -1};
+            else if (action == 1 && (state.phone_keys & NAVIGATION_KEY))
+                *control = (LabControl){{235, 276, 188, 63}, "Navigation", -1};
             else if (action == 1 && state.gps != LAB_GPS_OFF)
                 *control = (LabControl){{235, 276, 188, 63}, "Position GPS", -1};
             else
@@ -216,9 +219,14 @@ enum LabAction lab_tap(int x, int y)
             state.volume += state.volume < 10;
         else if (action == MUTE && state.phone)
             state.volume = state.volume ? 0 : state.unmuted;
-        else if (state.page == HOME)
-            state.page = action == first_page_action() ? RADIO : POSITION;
-        else if (state.page == POSITION)
+        else if (state.page == HOME) {
+            if (action == first_page_action())
+                state.page = RADIO;
+            else if (state.phone_keys & NAVIGATION_KEY)
+                return LAB_NAVIGATION;
+            else
+                state.page = POSITION;
+        } else if (state.page == POSITION)
             state.page = HOME;
         else if (state.page == RADIO)
             state.preset = action - first_page_action();
@@ -434,7 +442,8 @@ static void primary(void)
         decorative_signal();
         text(46, 128, CAPTION, "ACCUEIL", p->accent);
         text(46, 192, DISPLAY, "Bienvenue", p->ink);
-        text(47, 229, BODY, "Essayez la radio et les médias.", p->low);
+        text(47, 229, BODY, state.phone_keys & NAVIGATION_KEY ? "Navigation via le téléphone." :
+                                                                "Essayez la radio et les médias.", p->low);
         break;
     case POSITION:
         position_panel();
@@ -461,7 +470,7 @@ static void primary(void)
                 } else {
                     text(47, 229, BODY, "État non communiqué.", p->low);
                 }
-                if (!state.media_keys)
+                if (!(state.phone_keys & MEDIA_KEYS))
                     text(47, 314, BODY, "Commandes indisponibles.", p->low);
             }
             round_fill((LabRect){408, 155, 62, 62}, 16, p->tint);

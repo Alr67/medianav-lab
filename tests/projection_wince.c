@@ -25,7 +25,7 @@ static HANDLE wake;
 static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
 static unsigned short frames[2][AA_WIDTH * AA_HEIGHT];
 static int front, displayed, pressed, night;
-static unsigned media_keys;
+static unsigned phone_keys;
 static enum LabPlayback playback;
 static struct Controls {
     int night_changed, resume, tick, count;
@@ -84,7 +84,7 @@ static void show(enum View next)
     else
         pending.count = pressed = 0;
     if (view == OFF) {
-        media_keys = 0;
+        phone_keys = 0;
         playback = LAB_UNREPORTED;
         pending = (struct Controls){0};
     }
@@ -149,9 +149,9 @@ static DWORD controls(void *unused)
         for (int i = 0; port && view == PROJECTED && i < due.count; ++i)
             aa_touch(due.touches[i].action, due.touches[i].x, due.touches[i].y);
         if (port && due.key && (view == NATIVE || view == RETRY) && GetTickCount() - due.key_at < 1000) {
-            aa_media_key(due.key - 1, 1);
+            aa_phone_key(due.key - 1, 1);
             if (port)
-                aa_media_key(due.key - 1, 0);
+                aa_phone_key(due.key - 1, 0);
         }
         if (port && due.night_changed)
             aa_night(dark);
@@ -209,7 +209,7 @@ int projection_draw(unsigned short *pixels)
         memcpy(pixels, frames[front], sizeof(frames[front]));
     else
         lab_set_phone(pending.resume || view == WAITING ? LAB_PHONE_WAITING : view == NATIVE ? LAB_PHONE_READY :
-                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE, media_keys, playback);
+                      view == RETRY ? LAB_PHONE_RETRY : LAB_NO_PHONE, phone_keys, playback);
     LeaveCriticalSection(&ui);
     return displayed;
 }
@@ -281,11 +281,11 @@ static void redraw_dashboard(void)
         failed = 1;
 }
 
-void plat_media_keys(unsigned mask)
+void plat_phone_keys(unsigned mask)
 {
     EnterCriticalSection(&ui);
     pending.key = 0;
-    media_keys = mask;
+    phone_keys = mask;
     LeaveCriticalSection(&ui);
     redraw_dashboard();
 }
@@ -300,25 +300,24 @@ void plat_playback(unsigned state)
         redraw_dashboard();
 }
 
-void projection_media(unsigned slot)
+void projection_action(enum LabAction action)
 {
+    _Static_assert(LAB_NAVIGATION - LAB_PREVIOUS + 1 == PHONE_KEY_COUNT, "Phone key slots");
+    unsigned slot = action - LAB_PREVIOUS;
     EnterCriticalSection(&ui);
     DWORD now = GetTickCount();
-    if ((view == NATIVE || view == RETRY) && slot < 3 && (media_keys & (1u << slot)) &&
-        (!pending.key || now - pending.key_at >= 1000)) {
-        pending.key = slot + 1;
-        pending.key_at = now;
-        SetEvent(wake);
-    }
-    LeaveCriticalSection(&ui);
-}
-
-void projection_resume(void)
-{
-    EnterCriticalSection(&ui);
-    if (view == NATIVE || view == RETRY) {
-        pending.resume = 1;
-        lab_set_phone(LAB_PHONE_WAITING, 0, playback);
+    int can_queue = slot < PHONE_KEY_COUNT && (phone_keys & (1u << slot)) &&
+                    (!pending.key || now - pending.key_at >= 1000);
+    if ((view == NATIVE || view == RETRY) && !pending.resume && (action == LAB_RESUME_PHONE || can_queue)) {
+        if (action != LAB_RESUME_PHONE) {
+            pending.key = slot + 1;
+            pending.key_at = now;
+        }
+        /* Send the navigation key pair before returning video focus to the phone. */
+        if (action == LAB_RESUME_PHONE || action == LAB_NAVIGATION) {
+            pending.resume = 1;
+            lab_set_phone(LAB_PHONE_WAITING, 0, playback);
+        }
         SetEvent(wake);
     }
     LeaveCriticalSection(&ui);

@@ -2,13 +2,16 @@
 #include <assert.h>
 #include "phone_media.h"
 
-#define BIND(data) media_bindings((const uint8_t *)(data), sizeof(data) - 1)
+#define BIND(data) phone_bindings((const uint8_t *)(data), sizeof(data) - 1)
 #define STATUS(data) media_playback((const uint8_t *)(data), sizeof(data) - 1)
 
 int main(void)
 {
     assert(BIND("") == 0);
     assert(BIND("\x0a\x03\x58\x55\x57") == 7);
+    assert(BIND("\x0a\x03\x82\x80\x04") == 8);
+    assert(BIND("\x08\x82\x80\x04\x0a\x03\x58\x55\x57") == 15);
+    assert(BIND("\x0a\x02\x82\x80") < 0);
     assert(BIND("\x08\x55\x08\x55") == 2);
     assert(BIND("\x08\x58\x0a\x01\x57") == 5);
     /* A high byte of an unrelated key must never enable play/pause. */

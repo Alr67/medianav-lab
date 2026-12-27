@@ -75,7 +75,7 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
         channels = response.channelsList.map { service ->
             when {
                 service.hasInputSourceService() -> InputChannel(service, this).also {
-                    check(it.keycodes.sorted() == listOf(85, 87, 88))
+                    check(it.keycodes.sorted() == listOf(85, 87, 88, 65538))
                 }
                 service.hasSensorSourceService() -> SensorChannel(service, this)
                 service.hasMediaPlaybackService() -> MediaPlaybackChannel(service).also {
@@ -100,7 +100,7 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
 
     override fun onClosed(session: AapSession, reason: String, error: Throwable?) {
         // AARE also reports a null error when its goodbye request times out.
-        passed = session.closedDuring == AapSession.State.RUNNING && packets == 24 && keys == 6 && ended &&
+        passed = session.closedDuring == AapSession.State.RUNNING && packets == 24 && keys == 8 && ended &&
             (if (index == 1) error is IOException else error == null && reason == "session ended")
         done.countDown()
     }
@@ -115,11 +115,12 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
         video.sendCodecConfig(units.config, 0, units.config.size)
     }
     private fun draw() {
-        val frame = units.frames[index]
+        val picture = if (navigating) 4 else index
+        val frame = units.frames[picture]
         check(frame.key)
         val bytes = frame.data.copyInto(ByteArray(frame.data.size + 10), 10)
         video.sendFrame(bytes, 10, frame.data.size, System.nanoTime() / 1000, true) {}
-        println("PICTURE $index (${frame.data.size} bytes)")
+        println("PICTURE $picture (${frame.data.size} bytes)")
     }
     override fun onVideoFocus(projected: Boolean) {
         println("FOCUS $projected")
@@ -151,20 +152,23 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
         }
     }
 
-    // Previous, play/pause, next from the native media tab, each as one down and one up report.
+    // Previous, play/pause, next from the native media tab, then navigation from Home.
+    // Each is one down and one up report.
     private var keys = 0
     private var keyTime = 0L
+    private var navigating = false
     private fun onKey(report: InputReport) {
-        check(!video.focused && !report.hasTouchEvent() && keys < 6)
+        check(!video.focused && !report.hasTouchEvent() && keys < 8)
         check(report.hasTimestamp() && report.timestamp >= keyTime)
         keyTime = report.timestamp
         val key = report.keyEvent.keysList.single()
-        check(key.keycode == intArrayOf(88, 85, 87)[keys / 2])
+        check(key.keycode == intArrayOf(88, 85, 87, 65538)[keys / 2])
         check(key.hasDown() && key.down == (keys % 2 == 0))
         check(!key.longpress && key.metastate == 0)
         keys++
-        if (!key.down) {
-            // Each key release moves the phone to the next playback state.
+        if (keys == 8) navigating = true
+        if (!key.down && keys <= 6) {
+            // Each media key release moves the phone to the next playback state.
             val (state, seconds) = listOf(PLAYING to 12, PAUSED to 34, STOPPED to 0)[keys / 2 - 1]
             playback.status(MediaPlaybackStatus.newBuilder().setState(state)
                 .setMediaSource("AARE Lab").setPlaybackSeconds(seconds).build())
@@ -185,7 +189,10 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
         check(pressed)
         pressed = false
         when {
-            p.x in 30..244 && p.y in 19..72 -> video.requestNativeFocus()
+            p.x in 30..244 && p.y in 19..72 -> {
+                navigating = false
+                video.requestNativeFocus()
+            }
             p.x in 30..381 && p.y in 360..447 -> {
                 check(speech.ready)
                 speech.startPlayback()

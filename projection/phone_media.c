@@ -1,17 +1,17 @@
 /* SPDX-License-Identifier: MIT */
 #include "phone_media.h"
 
-const uint8_t media_codes[3] = {88, 85, 87};
+const uint32_t phone_codes[PHONE_KEY_COUNT] = {88, 85, 87, 65538};
 
 static int supported(uint64_t code)
 {
-    for (unsigned i = 0; i < sizeof media_codes; ++i)
-        if (code == media_codes[i])
+    for (unsigned i = 0; i < PHONE_KEY_COUNT; ++i)
+        if (code == phone_codes[i])
             return 1 << i;
     return 0;
 }
 
-int media_bindings(const uint8_t *message, size_t size)
+int phone_bindings(const uint8_t *message, size_t size)
 {
     pb_r r;
     int keys = 0, result;

@@ -76,7 +76,7 @@ def exercise(qemu, image, classpath, directory, *, refuse):
                 tap(vm, 136, 46)
                 wait(b"FOCUS false")
                 if not i:
-                    expect_screen(vm, directory, "dashboard", screens["ready"])
+                    expect_screen(vm, directory, "dashboard", screens["navReady"])
                     for step in screens["steps"]:
                         tap(vm, *step["tap"])
                         expect_screen(vm, directory, f"dashboard after {step['tap']}", step["sha256"])
@@ -95,6 +95,18 @@ def exercise(qemu, image, classpath, directory, *, refuse):
                 expect_screen(vm, directory, "radio after media keys", screens["connectedPreset"])
                 if jvm.read_bytes().count(b"FOCUS ") != focus:
                     raise RuntimeError("Video focus changed during the media controls")
+                tap(vm, 100, 430)
+                expect_screen(vm, directory, "home with navigation", screens["navDay"])
+                tap(vm, 328, 306)
+                wait(b"KEY 65538 false")
+                check_screen(vm, directory, 4)
+                prior, _, resumed = jvm.read_bytes().partition(b"KEY 65538 false\n")
+                if prior.count(b"FOCUS ") != focus or b"FOCUS true\n" not in resumed:
+                    raise RuntimeError("Video focus must resume only after the navigation key")
+                tap(vm, 136, 46)
+                expect_screen(vm, directory, "home after navigation", screens["navDay"])
+                tap(vm, 300, 430)
+                expect_screen(vm, directory, "radio after navigation", screens["connectedPreset"])
                 tap(vm, 536, 46)
                 check_screen(vm, directory, 2 * i + 1)
                 tap(vm, 600, 400)
@@ -115,8 +127,8 @@ def exercise(qemu, image, classpath, directory, *, refuse):
     guest_io.check_speech(wav, count=2)
     if before != guest_io.sha256(stick):
         raise RuntimeError("The read-only USB image changed")
-    print("PASS: AARE with CE, touch, media keys, playback status, speech, microphone, day mode, radio, "
-          "reconnect and USB handback")
+    print("PASS: AARE with CE, touch, media and navigation keys, playback status, speech, microphone, "
+          "day mode, radio, reconnect and USB handback")
 
 
 if __name__ == "__main__":

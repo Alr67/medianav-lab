@@ -10,7 +10,8 @@ import subprocess
 import sys
 import tempfile
 
-from aa_phone import CONTROL, INPUT, MEDIA_KEYS, MIC, PLAYBACK, SENSOR, SPEECH, VIDEO, Session, fields, make_identity
+from aa_phone import (CONTROL, INPUT, MEDIA_KEYS, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK,
+                      SENSOR, SPEECH, VIDEO, Session, fields, make_identity)
 from aausb import prepare_guest
 from aoa_peer import Phone, expect_hangup
 from boot import button, expect_screen, insert_stick, release, rpc, tap, wait_ticks, wait_uart
@@ -164,6 +165,19 @@ def test_focus(vm, directory, session, frames, screens):
     session.focus(False)
     session.send_video(frames[1][0])  # Already in flight when the phone lost focus.
     screen("ready")
+    tap(vm, 328, 306)  # No navigation binding yet.
+    session.bind_keys((NAVIGATION,))
+    screen("navReady")
+    tap(vm, 328, 306)
+    session.expect_key(NAVIGATION)
+    session.expect_focus(True, unsolicited=True)
+    session.send_video(keyframe)
+    expect_screen(vm, directory, "projection after navigation shortcut", digest)
+    session.focus(False)
+    screen("navReady")
+    session.bind_keys(())
+    screen("ready")
+    tap(vm, 328, 306)  # The old hit target must be gone.
     for step in screens["steps"]:
         tap(vm, *step["tap"])
         expect_screen(vm, directory, f"dashboard after {step['tap']}", step["sha256"])
@@ -304,6 +318,15 @@ def test_stalled_media(vm, directory, log, session, screens):
     session.expect_key(88, allow_mic=True)
     session.send(CONTROL, 12, b"\x08\x01")
     stall_microphone(vm, log)
+    tap(vm, 100, 430)
+    expect_screen(vm, directory, "home during USB stall", screens["navDay"], timeout=1.5)
+    tap(vm, 328, 306)
+    expect_screen(vm, directory, "navigation waiting", screens["navWaiting"], timeout=1.5)
+    wait_ticks(vm, 1200)
+    # The generic resume still works, but the expired navigation key must not precede it.
+    session.expect_focus(True, unsolicited=True, allow_mic=True)
+    session.focus(False, allow_mic=True)
+    stall_microphone(vm, log)
     tap(vm, 300, 430)
     print("Matched fresh keys before and after USB recovery without replaying expired ones", flush=True)
 
@@ -341,7 +364,7 @@ def run(qemu, image, directory, loss):
                 session.send_video(keyframe)
             expect_screen(vm, directory, "projection before timeout", digest)
             if loss == "read timeout":
-                session.bind_keys(MEDIA_KEYS)
+                session.bind_keys(PHONE_KEYS)
                 session.focus(False)
                 expect_screen(vm, directory, "radio before stall", screens["steps"][-1]["sha256"])
             test_audio(session)

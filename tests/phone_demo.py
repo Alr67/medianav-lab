@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Project four large, tappable phone screens through the emulated USB connection."""
+"""Project tappable phone screens through the emulated USB connection."""
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from aa_phone import (CONTROL, INPUT, MEDIA, MEDIA_KEYS, PLAYBACK, SPEECH, Session,
+from aa_phone import (CONTROL, INPUT, MEDIA, NAVIGATION, PHONE_KEYS, PLAYBACK, SPEECH, Session,
                       decode_key, decode_touch, fields, make_identity)
 from aausb import prepare_guest
 from aoa_peer import Phone
@@ -59,10 +59,12 @@ def allow_window_close(vm, log, check):
         watcher.join()
 
 
-def buttons(x, y):
+def buttons(x, y, navigating):
     if 30 <= x < 245 and 19 <= y < 73:
         return "dashboard"
     if 360 <= y < 448:
+        if navigating:
+            return "back" if 30 <= x < 770 else None
         if 30 <= x < 382:
             return "sound"
         if 410 <= x < 770:
@@ -74,15 +76,20 @@ class DemoPhone(Session):
     pressed = choice = held_key = None
     pending_tones = 0
     playing = False
+    navigating = False
 
-    def media_key(self, report):
+    def phone_key(self, report):
         code, down = decode_key(report)
         if down and self.held_key is None:
             self.held_key = code
             return
         if down or self.held_key != code:
-            raise RuntimeError("Unpaired media key")
+            raise RuntimeError("Unpaired phone key")
         self.held_key = None
+        if code == NAVIGATION:
+            self.navigating = True
+            print("Phone received the navigation key", flush=True)
+            return
         self.playing = not self.playing if code == 85 else True
         self.send(PLAYBACK, 0x8001, b"\x08\x02" if self.playing else b"\x08\x03")
         # Return a short stereo test signal from the phone for each completed command.
@@ -105,13 +112,13 @@ class DemoPhone(Session):
             if message[:3] != (INPUT, False, 0x8001):
                 return message
             if 4 in fields(message[3]):
-                self.media_key(message[3])
+                self.phone_key(message[3])
                 continue
             action, x, y = decode_touch(message[3])
             if action == 0:
-                self.pressed = buttons(x, y)
+                self.pressed = buttons(x, y, self.navigating)
             elif action == 1:
-                if self.pressed is not None and buttons(x, y) == self.pressed:
+                if self.pressed is not None and buttons(x, y, self.navigating) == self.pressed:
                     self.choice = self.pressed
                 self.pressed = None
 
@@ -131,7 +138,12 @@ class DemoPhone(Session):
 
 
 def check_screen(vm, directory, index):
-    if index == "radio":
+    if index == 4:
+        samples = [(580, 213, (99, 233, 195)), (611, 233, (11, 20, 32)), (50, 405, (44, 64, 86))]
+    elif index == "home":
+        # The Android Auto shortcut, Navigation button and arrow on the native Home tab.
+        samples = [(445, 46, (111, 240, 204)), (245, 292, (32, 52, 65)), (397, 307, (245, 249, 250))]
+    elif index == "radio":
         # The Android Auto shortcut and the selected FM 103.2 button.
         samples = [(445, 46, (111, 240, 204)), (344, 307, (111, 240, 204))]
     elif index in ("stopped", "playing", "paused"):
@@ -139,7 +151,7 @@ def check_screen(vm, directory, index):
         x, y = {"stopped": (216, 224), "playing": (263, 223), "paused": (260, 224)}[index]
         samples = [(x, y, (111, 240, 204)), (190, 307, (111, 240, 204)), (418, 410, (37, 70, 72))]
     else:
-        # The button and the taller waveform bar distinguish all four screens.
+        # The button and the taller waveform bar distinguish the four audio screens.
         accent = (99, 233, 195) if index >= 2 else (145, 193, 255)
         bar = (99, 233, 195) if index % 2 else (11, 20, 32)
         samples = [(50, 405, accent), (643, 180, bar)]
@@ -166,8 +178,8 @@ def run(qemu, image, directory, display, check):
     data = (BUILD / "phone.h264").read_bytes()
     offsets = [m.start() for m in re.finditer(rb"\x00\x00\x00?\x01\x09", data)] + [len(data)]
     frames = [data[i:j] for i, j in zip(offsets, offsets[1:])]
-    if len(frames) != 4 or any(not 16384 < len(frame) < 512 * 1024 - 10 for frame in frames):
-        raise ValueError("Expected four multi-frame H.264 pictures")
+    if len(frames) != 5 or any(not 16384 < len(frame) < 512 * 1024 - 10 for frame in frames):
+        raise ValueError("Expected five multi-frame H.264 pictures")
     context = make_identity(directory)
     kernel, disk, stick = prepare_guest(directory, image, "projection.exe",
                                        directory / "unit.pem", directory / "unit.key")
@@ -182,7 +194,7 @@ def run(qemu, image, directory, display, check):
             rpc(vm, "device_add", **phone.device())
             session = DemoPhone(phone, context)
             session.connect()
-            session.open_input(MEDIA_KEYS)
+            session.open_input(PHONE_KEYS)
             session.open_channel(PLAYBACK)
             session.send(PLAYBACK, 0x8001, b"\x08\x01")  # Start stopped on each connection.
             session.start_media(SPEECH)
@@ -213,19 +225,30 @@ def run(qemu, image, directory, display, check):
                             check_screen(vm, directory, state)
                         tap(vm, 300, 430)
                         check_screen(vm, directory, "radio")
-                        tap(vm, 536, 46)
+                        if i:
+                            tap(vm, 536, 46)
+                        else:
+                            tap(vm, 100, 430)
+                            check_screen(vm, directory, "home")
+                            tap(vm, 328, 306)
                     session.expect_focus(True, unsolicited=True, interactive=not check)
+                    if check and session.navigating != (i == 0):
+                        raise RuntimeError("Unexpected navigation key state on resume")
                     resumed = True
+                elif choice == "back":
+                    session.navigating = False
                 else:
                     if check and played:
                         raise RuntimeError("Unexpected sound request")
                     session.send_media(SPEECH, struct.pack("<40h", *([4096] * 20 + [-4096] * 20)) * 200)
                     played = True
-                index = 2 * i + int(played)
+                index = 4 if session.navigating else 2 * i + int(played)
                 session.send_video(frames[index])
                 if check:
                     check_screen(vm, directory, index)
-                    if resumed:
+                    if session.navigating:
+                        tap(vm, 400, 400)
+                    elif resumed:
                         tap(vm, 600, 400)
                     else:
                         wait_ticks(vm, 900)
@@ -248,7 +271,7 @@ def run(qemu, image, directory, display, check):
     if not display:
         check_bursts(wav, [(400, 500), (300, 80), (500, 80), (750, 80)] * 2)
     if check:
-        print("PASS: four projected screens, radio, media keys, reconnect and USB handback")
+        print("PASS: five projected screens, navigation, radio, media keys, reconnect and USB handback")
 
 
 if __name__ == "__main__":

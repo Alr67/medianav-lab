@@ -25,6 +25,8 @@ import time
 CONTROL, INPUT, SENSOR, VIDEO, MEDIA, SPEECH, SYSTEM, MIC = range(8)  # channels
 PLAYBACK = 9  # 8 is reserved for optional Bluetooth.
 MEDIA_KEYS = (88, 85, 87)  # Android previous, play/pause, next
+NAVIGATION = 65538
+PHONE_KEYS = (*MEDIA_KEYS, NAVIGATION)
 
 _FIRST, _LAST, _CHANNEL_CONTROL, _ENCRYPTED = 1, 2, 4, 8  # frame flags
 # Plaintext per frame: with the TLS overhead and headers it still fits one 16384-byte lab frame.
@@ -99,8 +101,8 @@ def decode_key(body):
     keys = [fields(value) for number, value in _pairs(report[4]) if number == 1]
     _require(len(keys) == 1, "Expected one key per report")
     key = keys[0]
-    _require(key[1] in MEDIA_KEYS and key[2] in (0, 1) and not key.get(3) and not key.get(4),
-             f"Unexpected media key: {key}")
+    _require(key[1] in PHONE_KEYS and key[2] in (0, 1) and not key.get(3) and not key.get(4),
+             f"Unexpected phone key: {key}")
     return key[1], bool(key[2])
 
 
@@ -187,7 +189,8 @@ class Session:
         services = [fields(value) for number, value in _pairs(self.expect(CONTROL, 6)) if number == 1]
         _require([s[1] for s in services] == [*range(INPUT, MIC + 1), PLAYBACK], "Unexpected services")
         _require(services[-1].get(9) == b"", "Missing media playback service")
-        _require(fields(services[0][4]).get(1) == bytes(MEDIA_KEYS), "Unexpected media keys")
+        codes = tuple(value for number, value in _pairs(services[0][4]) if number == 1)
+        _require(codes == PHONE_KEYS, f"Unexpected phone keys: {codes}")
 
     def open_channel(self, channel):
         self.send(channel, 7, bytes((0x08, 0, 0x10, channel)), control=True)
@@ -198,8 +201,9 @@ class Session:
         self.bind_keys(keys)
 
     def bind_keys(self, keys):
-        _require(len(keys) <= 3 and all(k in MEDIA_KEYS for k in keys), "Unexpected key list")
-        self.send(INPUT, 0x8002, bytes((10, len(keys), *keys)) if keys else b"")
+        _require(len(keys) <= len(PHONE_KEYS) and all(k in PHONE_KEYS for k in keys), "Unexpected key list")
+        packed = b"".join(b"\x82\x80\x04" if k == NAVIGATION else bytes((k,)) for k in keys)
+        self.send(INPUT, 0x8002, bytes((10, len(packed))) + packed if keys else b"")
         _require(fields(self.expect(INPUT, 0x8003)).get(1) == 0, "Input binding failed")
 
     def expect_key(self, code, *, allow_mic=False):
@@ -241,15 +245,15 @@ class Session:
         """(action, x, y) of the next touch report from the guest."""
         return decode_touch(self.expect(INPUT, 0x8001, allow_mic=allow_mic))
 
-    def expect_focus(self, projected, *, unsolicited=False, interactive=False):
-        focus = fields(self.expect(VIDEO, 0x8008, interactive=interactive))
+    def expect_focus(self, projected, *, unsolicited=False, interactive=False, allow_mic=False):
+        focus = fields(self.expect(VIDEO, 0x8008, interactive=interactive, allow_mic=allow_mic))
         _require(focus.get(1) == (1 if projected else 2) and focus.get(2) == unsolicited,
                  f"Unexpected video focus: {focus}")
 
-    def focus(self, projected: bool):
+    def focus(self, projected: bool, *, allow_mic=False):
         """The phone asks for its screen, or for the unit's own (its exit button), and the unit agrees."""
         self.send(VIDEO, 0x8007, bytes((0x10, 1 if projected else 2)))
-        self.expect_focus(projected)
+        self.expect_focus(projected, allow_mic=allow_mic)
 
     def goodbye(self):
         self.send(CONTROL, 15, b"\x08\x01")

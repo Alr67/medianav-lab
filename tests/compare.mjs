@@ -53,6 +53,9 @@ if (process.argv[2] === "--projection") {
     return screenDigest(frame());
   }
   const ready = withPhone(1);
+  const navReady = withPhone(1, 8);
+  assert.notEqual(navReady, ready);
+  assert.equal(withPhone(1, 15), navReady);
   const steps = [[680, 430], [230, 300], [300, 430]].map(tap => ({
     tap, sha256: screenDigest(nextFrame(tap)),
   }));
@@ -63,11 +66,15 @@ if (process.argv[2] === "--projection") {
   const preset = screenDigest(nextFrame([400, 300]));
   const connectedPreset = withPhone(1);
   const noKeys = screenDigest(nextFrame([460, 430]));
+  assert.equal(withPhone(1, 8), noKeys);
   const nextOnly = withPhone(1, 4), media = withPhone(1, 7);
   const stopped = withPhone(1, 7, 1), playing = withPhone(1, 7, 2), paused = withPhone(1, 7, 3);
   const playingOnly = withPhone(1, 0, 2);
+  nextFrame([100, 430]);
+  const navDay = withPhone(1, 15, 1);
+  const navWaiting = withPhone(2, 15);
   assert.equal(new Set([noKeys, nextOnly, media, stopped, playing, paused, playingOnly]).size, 7);
-  console.log(JSON.stringify({ home, ready, steps, muted, waiting, retry, radio, preset, connectedPreset,
+  console.log(JSON.stringify({ home, ready, navReady, navDay, navWaiting, steps, muted, waiting, retry, radio, preset, connectedPreset,
                                noKeys, nextOnly, media, stopped, playing, paused, playingOnly }));
   process.exit(0);
 }

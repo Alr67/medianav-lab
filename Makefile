@@ -193,7 +193,7 @@ build/phone.yuv: build/phone-screen Makefile
 	    videoconvert ! 'video/x-raw,format=I420,colorimetry=bt601' ! filesink location=$@
 
 build/phone.h264: build/phone.yuv Makefile
-	x264 --log-level warning --no-progress --input-res 800x480 --fps 30 --frames 4 --threads 1 \
+	x264 --log-level warning --no-progress --input-res 800x480 --fps 30 --threads 1 \
 	    --profile baseline --preset ultrafast --qp 10 --keyint 1 --colormatrix smpte170m --aud -o $@ $<
 
 demo-projection test-projection-demo: build/projection.exe build/aau.dll build/phone.h264

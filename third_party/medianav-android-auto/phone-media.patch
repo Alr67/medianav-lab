@@ -25,14 +25,14 @@
 @@ -33,4 +34,6 @@
      int voice, mic_open, night, night_sensor;
      int native;             /* the unit shows its own screen */
-+    unsigned media_keys;
++    unsigned phone_keys;
 +    int input_open, playback_open;
      int bad_run;            /* damaged records in a row */
      unsigned long video_frames;
 @@ -365,4 +368,5 @@
      pb_varint(&w, 1, AA_CH_INPUT);
      m = pb_begin(&w, 4);
-+    pb_bytes(&w, 1, media_codes, sizeof media_codes);
++    for (unsigned i = 0; i < PHONE_KEY_COUNT; ++i) pb_varint(&w, 1, phone_codes[i]);
      n = pb_begin(&w, 2);
      pb_varint(&w, 1, AA_WIDTH);
 @@ -419,4 +423,10 @@
@@ -56,8 +56,8 @@
 +                plat_playback(0);
 +            } else if (ch == AA_CH_INPUT) {
 +                st.input_open = id == CTL_OPEN_REQ;
-+                st.media_keys = 0;
-+                plat_media_keys(0);
++                st.phone_keys = 0;
++                plat_phone_keys(0);
 +            }
 +            if (id == CTL_CLOSE) return 0;
 +
@@ -73,11 +73,11 @@
      case AA_CH_INPUT:
 -        if (id == IN_BIND_REQ) return send_varint(ch, 0, IN_BIND_RESP, 1, 0);
 +        if (st.input_open && id == IN_BIND_REQ) {
-+            int keys = media_bindings(p, n);
++            int keys = phone_bindings(p, n);
 +            int sent = send_varint(ch, 0, IN_BIND_RESP, 1, keys < 0 ? (uint64_t)(int64_t)-20 : 0);
 +            if (!sent && keys >= 0) {
-+                st.media_keys = (unsigned)keys;
-+                plat_media_keys(st.media_keys);
++                st.phone_keys = (unsigned)keys;
++                plat_phone_keys(st.phone_keys);
 +            }
 +            return sent;
 +        }
@@ -92,15 +92,15 @@
 @@ -954,4 +987,21 @@
  }
 
-+void aa_media_key(unsigned slot, int down)
++void aa_phone_key(unsigned slot, int down)
 +{
 +    size_t event, key;
 +    BODY(w);
-+    if (!st.encrypted || !st.native || slot >= sizeof media_codes || !(st.media_keys & (1u << slot))) return;
++    if (!st.encrypted || !st.native || slot >= PHONE_KEY_COUNT || !(st.phone_keys & (1u << slot))) return;
 +    pb_varint(&w, 1, plat_time_us());
 +    event = pb_begin(&w, 4);
 +    key = pb_begin(&w, 1);
-+    pb_varint(&w, 1, media_codes[slot]);
++    pb_varint(&w, 1, phone_codes[slot]);
 +    pb_varint(&w, 2, down);
 +    pb_varint(&w, 3, 0);
 +    pb_varint(&w, 4, 0);

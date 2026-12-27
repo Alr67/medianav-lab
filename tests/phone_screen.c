@@ -5,8 +5,9 @@
 
 static Color pixels[LAB_HEIGHT * LAB_WIDTH];
 
-static void screen(int reconnected, int played)
+static void screen(int index)
 {
+    int reconnected = index >= 2, played = index % 2;
     const Color base = RGB(11, 20, 32), card = RGB(25, 41, 58), slate = RGB(44, 64, 86);
     const Color white = RGB(245, 249, 253), gray = RGB(175, 199, 222), green = RGB(99, 233, 195);
     const Color accent = reconnected ? green : RGB(145, 193, 255);
@@ -24,6 +25,20 @@ static void screen(int reconnected, int played)
     text(558, 55, TITLE, "Téléphone simulé", white);
 
     round_fill((LabRect){30, 94, 740, 238}, 24, card);
+    if (index == 4) {
+        text(60, 140, CAPTION, "NAVIGATION SIMULÉE", green);
+        text(58, 205, DISPLAY, "Dans 300 m", white);
+        text(60, 250, TITLE, "Tournez à droite", white);
+        text(60, 290, BODY, "Consigne fictive envoyée par le téléphone.", gray);
+        round_fill((LabRect){556, 126, 174, 174}, 32, green);
+        line(611, 252, 611, 193, 16, base);
+        line(611, 193, 682, 193, 16, base);
+        line(656, 167, 682, 193, 14, base);
+        line(656, 219, 682, 193, 14, base);
+        round_fill((LabRect){30, 360, 740, 88}, 20, slate);
+        text(315, 412, TITLE, "Retour au test", white);
+        return;
+    }
     text(60, 140, CAPTION, reconnected ? "02    RECONNEXION USB" : "01    CONNEXION USB", accent);
     text(58, 205, DISPLAY, played ? "Signal envoyé" :
          reconnected ? "De retour !" : "Prêt pour le test", white);
@@ -55,11 +70,10 @@ static void screen(int reconnected, int played)
 
 int main(void)
 {
-    for (int connection = 0; connection < 2; ++connection)
-        for (int played = 0; played < 2; ++played) {
-            screen(connection, played);
-            if (fwrite(pixels, sizeof(pixels), 1, stdout) != 1)
-                return 1;
-        }
+    for (int i = 0; i < 5; ++i) {
+        screen(i);
+        if (fwrite(pixels, sizeof(pixels), 1, stdout) != 1)
+            return 1;
+    }
     return fflush(stdout) == EOF;
 }
