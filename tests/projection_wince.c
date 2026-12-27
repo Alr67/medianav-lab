@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Test-only adapter between the upstream head unit, CE and the lab dashboard. */
+/* Test-only adapter between the RT receiver, CE and the lab dashboard. */
 #include "accessory_wince.h"
 #include "lab.h"
 #include "phone_media.h"
@@ -9,10 +9,8 @@
 #include "ehci.h"
 #include <aausb.h>
 #include <wait.h>
-#ifdef LAB_RT
 #include "rt_session.h"
 #include <rtaa_wince.h>
-#endif
 
 IMPORT BOOL PostMessageW(HWND, unsigned, unsigned, long);
 int audio_session_end(void);
@@ -20,9 +18,6 @@ static HWND window;
 static HANDLE mutex, port;
 static VideoDecoder *decoder;
 static DWORD waiting_since;
-#ifndef LAB_RT
-static DWORD write_error;
-#endif
 static int retried, failed;
 
 /* The window thread takes only ui. The other threads take the core lock
@@ -62,28 +57,6 @@ void plat_log(const char *format, ...)
     line[sizeof(line) - 1] = 0;
     NKDbgPrintfW(L"LAB core %hs\n", line);
 }
-
-#ifndef LAB_RT
-int plat_usb_write(const uint8_t *data, size_t length)
-{
-    DWORD written = 0;
-    if (!port)
-        return -1;
-    BOOL sent = WriteFile(port, data, length, &written, NULL);
-    if (!sent) {
-        /* A microphone packet or video ACK can detect the loss before ReadFile. */
-        write_error = GetLastError();
-        port = NULL;
-        return -1;
-    }
-    if (written != length) {
-        failed = 1;
-        return -1;
-    }
-    return 0;
-}
-
-#endif
 
 /* Publish only complete frames. A focus change ends the current gesture. */
 static void show(enum View next)
@@ -126,9 +99,6 @@ void plat_show(int on)
 
 static void tick(void)
 {
-#ifndef LAB_RT
-    aa_tick();
-#endif
     if (port && view == WAITING && GetTickCount() - waiting_since >= 2000) {
         /* The phone starts a new stream on focus gain. Try once automatically. */
         aa_video_focus(0);
@@ -213,7 +183,7 @@ int plat_video(const uint8_t *data, size_t length)
             failed = 1;
         if (view != WAITING || !retried) {
             wait_picture(1);
-            return 1; /* Ask the upstream core for a fresh keyframe. */
+            return 1; /* Ask the receiver for a fresh keyframe. */
         }
         break;
     }
@@ -383,17 +353,18 @@ static BOOL session(HANDLE device, wait_state *state, enum LabPhone *after)
     pending = (struct Controls){0};
     LeaveCriticalSection(&ui);
     NKDbgPrintfW(L"LAB projection session start\n");
-#ifdef LAB_RT
     int rc = rt_begin(device, dark);
     while (!rc && !failed && WaitForSingleObject(closing, 0) != 0) {
         rc = rt_poll();
         core_unlock();
+        Sleep(0); /* Without this, the microphone and touch threads can wait seconds for the lock. */
         core_lock();
     }
     port = NULL;
     rt_end();
     BOOL ok = release_port();
-    int detached = ok && accessory_attached(device) == 0;
+    /* The driver remembers an unplug even if a replacement is already there. */
+    int detached = rc == RTAA_EDETACHED || (ok && accessory_attached(device) == AAU_PORT_ABSENT);
     if (rc == 1) {
         *after = LAB_PHONE_ENDED;
         NKDbgPrintfW(L"LAB RT closed\n");
@@ -404,46 +375,6 @@ static BOOL session(HANDLE device, wait_state *state, enum LabPhone *after)
         *state = (wait_state){0};
         NKDbgPrintfW(L"LAB RT detached\n");
     }
-#else
-    static BYTE input[EHCI_BULK_MAX];
-    DWORD error = 0;
-    write_error = 0;
-    aa_start();
-    aa_night(dark);
-    core_unlock();
-    for (;;) {
-        DWORD count = 0;
-        if (!ReadFile(device, input, sizeof(input), &count, NULL)) {
-            error = GetLastError();
-            break;
-        }
-        core_lock();
-        int result = port ? aa_usb_data(input, count) : 0;
-        error = write_error;
-        int stop = failed || result < 0;
-        core_unlock();
-        if (error) {
-            NKDbgPrintfW(L"LAB projection write error %lu\n", error);
-            break;
-        }
-        if (stop) {
-            if (result == AA_BYE)
-                *after = LAB_PHONE_ENDED;
-            NKDbgPrintfW(L"LAB projection session %d\n", result);
-            break;
-        }
-    }
-    if (error) {
-        if (error == ERROR_DEVICE_NOT_CONNECTED)
-            *state = (wait_state){0}; /* A replacement may already be plugged in. */
-        NKDbgPrintfW(L"LAB projection disconnect %lu\n", error);
-    }
-    BOOL ok = release_port();
-    core_lock();
-    port = NULL;
-    int detached = error == ERROR_DEVICE_NOT_CONNECTED;
-    ok = ok && !aa_damaged && !aa_mended;
-#endif
     plat_mic(0);
     if (!audio_session_end())
         failed = 1;
@@ -464,7 +395,7 @@ static BOOL watch_port(HANDLE dev)
     DWORD status;
     while ((status = WaitForSingleObject(closing, 250)) == WAIT_TIMEOUT) {
         int plugged = accessory_attached(dev);
-        if (plugged < 0)
+        if (plugged == AAU_PORT_UNAVAILABLE)
             continue;
         int stick = GetFileAttributesW(AAU_STICK) != (DWORD)-1;
         /* The mount folder can appear before its marker is readable. */
@@ -599,17 +530,12 @@ void projection_stop(void)
         return;
     SetEvent(closing);
     SetEvent(wake);
-#ifdef LAB_RT
     /* Only CANCEL may race with an RT transfer. The worker checks STOP after joining I/O. */
     EnterCriticalSection(&ui);
     DWORD got;
     if (active && !DeviceIoControl(active, RTAA_CE_CANCEL, NULL, 0, NULL, 0, &got, NULL))
         NKDbgPrintfW(L"LAB projection FAIL cancel\n");
     LeaveCriticalSection(&ui);
-#else
-    if (!release_port())
-        NKDbgPrintfW(L"LAB projection FAIL release\n");
-#endif
     if (worker) {
         WaitForSingleObject(worker, INFINITE);
         CloseHandle(worker);

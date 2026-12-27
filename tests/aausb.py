@@ -49,9 +49,9 @@ def main(qemu, image):
           "and native USB handback")
 
 
-def prepare_guest(directory, image, program, *files, driver="aau.dll"):
+def prepare_guest(directory, image, program, *files):
     build = ROOT / "build"
-    driver = build / driver
+    driver = build / "rt/rtaausb.dll"
     check_exports(driver)
     kernel = directory / "nk.raw"
     kernel.write_bytes(load_kernel(image))
@@ -66,15 +66,12 @@ def prepare_guest(directory, image, program, *files, driver="aau.dll"):
     return kernel, disk, stick
 
 
-def prepare_phone(directory, image, rt):
+def prepare_phone(directory, image):
     """Build a throwaway CE image paired with the Python test phone."""
-    pin = directory / "phone.pin" if rt else None
+    pin = directory / "phone.pin"
     context = make_identity(directory, pin=pin)
-    files = [directory / "unit.pem", directory / "unit.key"]
-    if pin:
-        files.append(pin)
-    kernel, disk, stick = prepare_guest(directory, image, "rt/projection.exe" if rt else "projection.exe",
-                                       *files, driver="rt/rtaausb.dll" if rt else "aau.dll")
+    kernel, disk, stick = prepare_guest(directory, image, "rt/projection.exe",
+                                        directory / "unit.pem", directory / "unit.key", pin)
     return context, kernel, disk, stick
 
 

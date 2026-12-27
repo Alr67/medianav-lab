@@ -3,42 +3,41 @@
 #include <string.h>
 #include <aausb.h>
 #include "ehci.h"
+#include <rtaa_wince.h>
 
 static BOOL exchange(HANDLE dev)
 {
-    BYTE sent[513], received[513];
-    DWORD count = 0;
+    static rtaa_wince port;
+    static BYTE sent[513], received[1024];
+    rtaa_transport usb;
     for (unsigned i = 0; i < sizeof(sent); ++i) {
         sent[i] = (BYTE)(i * 37 + (i >> 8) * 19 + 3);
     }
-    if (!WriteFile(dev, sent, sizeof(sent), &count, NULL) || count != sizeof(sent)) {
+    /* The caller keeps the handle, so nothing here closes the transport. */
+    if (rtaa_wince_open(&port, dev, &usb) != RTAA_OK ||
+        rtaa_write_all(&usb, sent, sizeof(sent), 5000) != RTAA_OK)
         return FALSE;
-    }
     memset(received, 0x5c, sizeof(received));
-    count = 0;
-    if (!ReadFile(dev, received, sizeof(received), &count, NULL) ||
-        count != sizeof(sent) || memcmp(sent, received, count)) {
+    if (usb.read(usb.ctx, received, sizeof(received), 5000) != sizeof(sent) ||
+        memcmp(sent, received, sizeof(sent)))
         return FALSE;
-    }
 
     /* The host waits until the empty peer has received the second read. */
     NKDbgPrintfW(L"LAB AAU echo verified\n");
-    count = 0;
-    return !ReadFile(dev, received, sizeof(received), &count, NULL) &&
-           GetLastError() == ERROR_DEVICE_NOT_CONNECTED && !count;
+    return usb.read(usb.ctx, received, sizeof(received), 60000) == RTAA_EDETACHED;
 }
 
 static BOOL probe(HANDLE dev)
 {
     Sleep(AAU_SETTLE_MS);
-    if (!start_accessory(dev))
+    if (accessory_attached(dev) != AAU_PORT_ABSENT || !start_accessory(dev))
         return FALSE;
-    BOOL ok = connect_accessory(dev, 50) == EHCI_NODEV;
+    BOOL ok = accessory_attached(dev) == AAU_PORT_UNAVAILABLE && connect_accessory(dev, 50) == EHCI_NODEV;
     if (ok) {
         NKDbgPrintfW(L"LAB AAU attach peer\n");
         ok = connect_accessory(dev, 5000) == EHCI_OK && exchange(dev);
     }
-    return stop_accessory(dev) && ok;
+    return stop_accessory(dev) && ok && accessory_attached(dev) == AAU_PORT_ABSENT;
 }
 
 static BOOL check_stick(void)

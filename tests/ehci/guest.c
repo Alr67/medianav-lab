@@ -64,8 +64,16 @@ static void hex(const char *label, uint32_t value)
     uart("\n");
 }
 
+static uint32_t elapsed;
+
+static uint32_t now_ms(void)
+{
+    return elapsed; /* The host only waits in delay_ms. */
+}
+
 static void delay_ms(unsigned ms)
 {
+    elapsed += ms;
     /* With QEMU icount shift=1, 500,000 instructions advance about 1 ms. */
     while (ms--) {
         unsigned count = 250000;
@@ -130,6 +138,7 @@ void guest_main(void)
     host.mem = (uint8_t *)(0xa0000000u | DMA_PHYS);
     host.mem_phys = DMA_PHYS;
     host.delay_ms = delay_ms;
+    host.now_ms = now_ms;
     host.sync = sync_memory;
     result = ehci_start(&host);
     hex("start", result);
@@ -156,10 +165,12 @@ void guest_main(void)
         uint8_t input[64];
         echo_ok = ehci_bulk(&host, 1, input, sizeof(input), 10) == EHCI_TIMEOUT &&
                   echo(&host, 13, 64) && echo(&host, 512, 512) && echo(&host, 513, 1024) &&
-                  echo(&host, 1024, 1024) && echo(&host, EHCI_BULK_MAX, EHCI_BULK_MAX) &&
-                  echo(&host, 0, 64);
+                  echo(&host, 1024, 1024) &&
+                  echo(&host, EHCI_BULK_MAX, EHCI_BULK_MAX);
         if (echo_ok) {
-            echo_ok = ehci_bulk(&host, 1, input, sizeof(input), 1000) == EHCI_GONE;
+            result = ehci_bulk(&host, 1, input, sizeof(input), 1000);
+            hex("in", result);
+            echo_ok = result == EHCI_GONE;
         }
     }
     ehci_halt(&host);

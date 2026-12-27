@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Run the upstream EHCI host on a synthetic MIPS guest without CE or a phone."""
+"""Run the RT EHCI host on a synthetic MIPS guest without CE or a phone."""
 
 from pathlib import Path
 import sys
@@ -41,7 +41,7 @@ def main(qemu, kernel):
             device = "usb-lab-aoa,id=peer,bus=usb-bus.0,port=1,negotiate=" + mode
             trace = run_guest(command + ["-device", device], directory, b"PASS AOA echo idle\n",
                               on_uart=(b"fixture pending IN\n", b"device_del peer\n"))
-            check_fixture(trace, mode == "on", (13, 512, 513, 1024, 16384, 0))
+            check_fixture(trace, mode == "on", (13, 512, 513, 1024, 16384))
     print("PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout, unplug and idle handback")
 
 

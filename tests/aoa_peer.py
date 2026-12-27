@@ -167,9 +167,7 @@ def check_bridge(command, directory):
                         raise RuntimeError(f"Guest frame of {size} bytes was corrupted")
                     time.sleep(0.05)  # let QEMU wait on the socket and on the guest
                     phone.send_frame(frame)
-                # The 512, 1024 and 16384-byte frames each end with a ZLP. The fourth is the
-                # guest's empty echo, so it has accepted all the frames above.
-                wait_uart(log, b"fixture OUT 0\n", count=4)
+                wait_uart(log, b"in=0x00004000\n")  # The guest has accepted all the frames above.
                 phone.socket.send(struct.pack(">I", FRAME_MAX + 1))
                 expect_hangup(phone)
             except Exception as error:

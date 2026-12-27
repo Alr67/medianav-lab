@@ -35,7 +35,7 @@ The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts 
 
 ## Try phone projection
 
-The [wired projection demo](docs/projection.md) pairs a simulated phone with the Android Auto core inside Windows CE. With the optional dependencies installed, run `make demo-projection IMAGE=private/NK.bin`.
+The [wired projection demo](docs/projection.md) pairs a simulated phone with the [RT Android Auto receiver](https://github.com/guilhem/rt-androidauto-wince) inside Windows CE. With the optional dependencies installed, run `make demo-projection IMAGE=private/NK.bin`.
 
 1. Choose **Voir le poste → Radio → Rivage FM 103,2**. The top bar shows **Connecté** on every tab. Tap **Reprendre** to return to the phone.
 2. Choose **Terminer la session**. The radio keeps the selected preset. Tap **Relancer** in the top bar to start a new session without unplugging the phone.
@@ -56,7 +56,7 @@ The phone sends the lab's own test screens and tone. This exercises the virtual 
 | Model a peripheral | [Machine and device map](docs/emulation.md#what-the-machine-models) | `make test-rom` with the custom QEMU build |
 | Check GPS data and signal loss | [minmea and serial setup](docs/development.md#read-a-simulated-gps-in-windows-ce) | `make test-nmea` without firmware, then `make test-gps test-gps-ui IMAGE=private/NK.bin` in CE |
 | Check playback and USB removal | [SnurkPlayer tests](docs/development.md#play-video-through-windows-ce) | `make test-media` with the lab toolchains, an external player and a kernel |
-| Test USB without a ROM | [Android Auto component setup](docs/development.md#check-android-auto-components) | [`make test-ehci`](docs/development.md#exercise-usb-on-mips-without-a-rom) runs the USB host against a simulated accessory in QEMU |
+| Test USB without a ROM | [RT driver setup](docs/projection.md#build-the-demo) | [`make test-ehci`](docs/development.md#exercise-usb-on-mips-without-a-rom) runs the USB host against a simulated accessory in QEMU |
 | Check USB recovery in CE | [Stream driver test](docs/development.md#return-the-usb-port-to-windows-ce) | `make test-aausb IMAGE=private/NK.bin` checks that CE reads a new stick after disconnect |
 | Test wired projection in CE | [Phone simulator and setup](docs/projection.md) | `make test-projection test-projection-demo IMAGE=private/NK.bin` checks video, touch, audio, microphone and reconnect |
 | Explore other integrations | [Existing projects and next experiments](docs/projects.md) | See which checks need the original LG applications, a phone or vehicle hardware |

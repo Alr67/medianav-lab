@@ -7,6 +7,7 @@ from contextlib import contextmanager, suppress
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import subprocess
@@ -22,6 +23,7 @@ from run import ROOT, board_command, install_exit_handlers
 
 # CE prints this after each accessory reset, just before it starts the protocol.
 SESSION = b"LAB projection session start\n"
+REFUSED = re.compile(rb"LAB RT pin rejected ([0-9a-f]{64})\n")
 
 
 @contextmanager
@@ -103,7 +105,9 @@ def project(log, usb, path, start):
     with log.open("rb") as uart:
         uart.seek(start)
         trace = uart.read().partition(SESSION)[0]
-    if b"LAB core service discovery" not in trace:
+    if refused := REFUSED.search(trace):
+        return "refused " + refused[1].decode()
+    if b"LAB RT connected\n" not in trace:
         return "unpaired"
     if b"LAB projection decoded first picture\n" not in trace:
         return "no_picture"
@@ -129,6 +133,9 @@ def sessions(vm, log, usb, path, fingerprint):
             print("AARE disconnected before service discovery.")
             if not paired:
                 print(f"Only trust this test unit if AARE shows the matching prefix {fingerprint[:16]}.")
+        elif result.startswith("refused "):
+            print(f"CE refused the phone certificate {result.split()[1]}. If it belongs to your test "
+                  "instance, close CE and run again with this value in AARE_PIN.")
         elif result == "no_picture":
             print("AARE disconnected before CE decoded a picture.")
         else:
@@ -138,10 +145,12 @@ def sessions(vm, log, usb, path, fingerprint):
         print("Tap Relancer on CE to try again, or close the CE window to finish.", flush=True)
 
 
-def run(qemu, image, serial, directory):
+def run(qemu, image, serial, directory, pin):
     cert, key = certificate(directory, "unit")
     fingerprint = sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
-    kernel, disk, _ = prepare_guest(directory, image, "projection.exe", cert, key)
+    phone_pin = directory / "phone.pin"
+    phone_pin.write_bytes(pin)
+    kernel, disk, _ = prepare_guest(directory, image, "rt/projection.exe", cert, key, phone_pin)
     command = board_command(qemu, kernel, disk, True, audio="sdl")
     print(f"Disposable CE head unit SHA-256 {fingerprint}", flush=True)
     log = directory / "uart.log"
@@ -156,10 +165,14 @@ if __name__ == "__main__":
     parser.add_argument("qemu", type=Path)
     parser.add_argument("image", type=Path)
     parser.add_argument("serial", help="explicit ADB serial of a disposable Android instance")
+    parser.add_argument("pin", nargs="?", default="0" * 64,
+                        help="SHA-256 of AARE's certificate, printed by CE when it refuses the phone")
     args = parser.parse_args()
+    if not re.fullmatch("[0-9a-f]{64}", args.pin):
+        parser.error("Expected 64 lowercase hexadecimal digits in AARE_PIN")
     try:
         with tempfile.TemporaryDirectory(prefix="aare-app-", dir=ROOT / "build") as tmp:
-            run(args.qemu, args.image, args.serial, Path(tmp))
+            run(args.qemu, args.image, args.serial, Path(tmp), bytes.fromhex(args.pin))
     except KeyboardInterrupt:
         raise SystemExit(130)
     except subprocess.CalledProcessError as error:

@@ -15,7 +15,7 @@ from aausb import finish_projection, prepare_phone
 from aoa_peer import Phone
 from boot import expect_screen, rpc, tap, wait_ticks, wait_uart
 from guest_io import pcm
-from projection import pictures, stall_microphone
+from projection import pictures
 from run import ROOT, board_command, install_exit_handlers
 
 
@@ -54,16 +54,16 @@ def check_mix(frames, frequencies, gain=0.631):
                                    f"routing error {abs(error):.1f}, expected gain {gain}")
 
 
-def check_prompts(qemu, image, directory, *, rt=False):
+def check_prompts(qemu, image, directory):
     """Keep 48 kHz media running while the two mono channels drain and restart."""
-    context, kernel, disk, _ = prepare_phone(directory, image, rt)
+    context, kernel, disk, _ = prepare_phone(directory, image)
     wav, log = directory / "prompts.wav", directory / "uart.log"
     command = board_command(qemu, kernel, disk, False, audio="wav,path=" + str(wav).replace(",", ",,"))
     levels = (6000, -6000, -3000, 3000)
     with Phone() as phone, log.open("wb") as stream, phone.guest(command, directory, stream) as vm:
         wait_uart(log, b"LAB AAU attach peer\n", timeout=45, vm=vm)
         rpc(vm, "device_add", **phone.device())
-        session = Session(phone, context, rt=rt)
+        session = Session(phone, context)
         session.connect()
         for ch in (MEDIA, SPEECH, SYSTEM):
             session.start_media(ch)
@@ -92,8 +92,8 @@ def check_prompts(qemu, image, directory, *, rt=False):
         raise RuntimeError("Unexpected output after the last prompt")
 
 
-def run(qemu, image, directory, *, volume=False, rt=False):
-    context, kernel, disk, stick = prepare_phone(directory, image, rt)
+def run(qemu, image, directory, *, volume=False):
+    context, kernel, disk, stick = prepare_phone(directory, image)
     wav, log = directory / "mix.wav", directory / "uart.log"
     command = board_command(qemu, kernel, disk, False, audio="wav,path=" + str(wav).replace(",", ",,"),
                             mic_tone=volume)
@@ -114,16 +114,13 @@ def run(qemu, image, directory, *, volume=False, rt=False):
             session.open_channel(MIC)
             queue_mix(session, frequencies, speech_first=True)
             session.microphone(True)
-            if rt:
-                # Withhold ACKs until the bounded capture queue fills.
-                wait_uart(log, b"microphone window stalled", vm=vm)
-            else:
-                stall_microphone(vm, log)
+            # Withhold ACKs until the bounded capture queue fills.
+            wait_uart(log, b"microphone window stalled", vm=vm)
             start = position()
             tap(vm, 702, 195)
             expect_screen(vm, directory, "mute during microphone stall", screens["muted"], timeout=1.5)
             wait_ticks(vm, 170)
-            if (b"LAB RT result" if rt else b"LAB projection disconnect") in log.read_bytes():
+            if b"LAB RT result" in log.read_bytes():
                 raise RuntimeError("The phone disconnected before mute")
         else:
             expect_screen(vm, directory, "still muted after reconnect", screens["muted"])
@@ -139,7 +136,7 @@ def run(qemu, image, directory, *, volume=False, rt=False):
         for i, peer in enumerate((first, second)):
             wait_uart(log, b"LAB AAU attach peer\n", count=i + 1, timeout=45, vm=vm)
             rpc(vm, "device_add", **peer.device())
-            session = Session(peer, context, rt=rt)
+            session = Session(peer, context)
             session.connect()
             session.open_input()
             if not i:
@@ -204,12 +201,11 @@ def run(qemu, image, directory, *, volume=False, rt=False):
 
 if __name__ == "__main__":
     install_exit_handlers()
-    rt = "--rt" in sys.argv
     with tempfile.TemporaryDirectory(prefix="projection-prompts-", dir=ROOT / "build") as tmp:
-        check_prompts(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp), rt=rt)
+        check_prompts(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp))
     print("PASS: separated speech and system prompts with silent gaps")
     with tempfile.TemporaryDirectory(prefix="projection-audio-", dir=ROOT / "build") as tmp:
-        run(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp), rt=rt)
+        run(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp))
     print("PASS: stereo, speech and system audio across radio, unplug, reconnect and goodbye")
     with tempfile.TemporaryDirectory(prefix="projection-volume-", dir=ROOT / "build") as tmp:
-        run(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp), volume=True, rt=rt)
+        run(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp), volume=True)

@@ -133,7 +133,7 @@ def exercise(vm, directory, peer, phone, context):
     frame, digest = pictures(directory)[0]
     rpc(vm, "device_add", **phone.device())
     wait_uart(log, b"LAB projection session start", timeout=60, vm=vm)
-    session = Session(phone, context, rt=True)
+    session = Session(phone, context)
     session.connect()
     session.open_input()
     expect_night(session, True, subscribe=True)

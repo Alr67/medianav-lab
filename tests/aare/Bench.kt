@@ -86,8 +86,7 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
                     check(it.id == 9)
                     playback = it
                 }
-                service.hasMediaSourceService() -> MicrophoneChannel(service, this,
-                    sendSetup = System.getProperty("lab.identity") == null).also { mic = it }
+                service.hasMediaSourceService() -> MicrophoneChannel(service, this).also { mic = it }
                 service.mediaSinkService.videoConfigsCount > 0 -> VideoChannel(service, this).also { video = it }
                 service.hasMediaSinkService() -> AudioChannel(service).also {
                     if (it.streamType == AUDIO_STREAM_GUIDANCE) speech = it
@@ -222,8 +221,7 @@ private class Phone(private val units: AnnexB.Units, private var index: Int) :
 }
 
 private fun identity(): PhoneIdentity {
-    val saved = System.getProperty("lab.identity") ?: return SelfSignedCertificate.generate("lab-phone")
-        .let { PhoneIdentity(it.certificate, it.keyPair.private) }
+    val saved = System.getProperty("lab.identity")
     val certificate = File("$saved.der").inputStream().use {
         CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
     }

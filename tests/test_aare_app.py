@@ -17,7 +17,8 @@ from boot import wait_uart
 
 
 ATTACH = b"LAB AAU attach peer\n"
-DISCOVERY = b"LAB core service discovery\n"
+DISCOVERY = b"LAB RT connected\n"
+REFUSED = b"LAB RT pin rejected " + b"ab" * 32 + b"\n"
 PICTURE = b"LAB projection decoded first picture\n"
 HELLO = (5).to_bytes(4, "big") + b"hello"
 
@@ -73,14 +74,14 @@ class AppLinkTests(unittest.TestCase):
               patch("aare_app.relay", return_value=True)):
             log = Path(tmp) / "uart.log"
             log.write_bytes(DISCOVERY + PICTURE + SESSION + DISCOVERY + PICTURE + SESSION +
-                            SESSION + DISCOVERY + SESSION + DISCOVERY + PICTURE)
+                            SESSION + DISCOVERY + SESSION + DISCOVERY + PICTURE + SESSION + REFUSED)
             data = log.read_bytes()
             offsets = [i + len(SESSION) for i in range(len(data)) if data.startswith(SESSION, i)]
             self.assertEqual([project(log, "usb", "adb", offset) for offset in offsets],
-                             ["projected", "unpaired", "no_picture", "projected"])
+                             ["projected", "unpaired", "no_picture", "projected", "refused " + "ab" * 32])
 
     def test_retries_wait_for_ce_without_stdin_or_replug(self):
-        results = ["offline", "unpaired", "interrupted", "projected", "no_picture"]
+        results = ["offline", "unpaired", "interrupted", "refused " + "ab" * 32, "projected", "no_picture"]
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "uart.log"
             log.write_bytes(ATTACH + SESSION)
@@ -101,11 +102,11 @@ class AppLinkTests(unittest.TestCase):
                   patch("aare_app.project", side_effect=phone), patch("builtins.print") as output,
                   self.assertRaises(EOFError)):
                 sessions(vm, log, "usb", "adb", "fingerprint")
-        self.assertEqual(seen, [len(ATTACH) + i * len(SESSION) for i in range(1, 6)])
+        self.assertEqual(seen, [len(ATTACH) + i * len(SESSION) for i in range(1, 7)])
         rpc.assert_called_once_with(vm, "device_add", **usb_device())
         self.assertEqual([c.kwargs["timeout"] for c in wait.call_args_list],
-                         [45] + [None] * 6)
-        self.assertEqual(str(output.call_args_list).count("Relancer"), 5)
+                         [45] + [None] * 7)
+        self.assertEqual(str(output.call_args_list).count("Relancer"), 6)
         self.assertEqual(str(output.call_args_list).count("matching prefix"), 1)
 
     def test_no_phone_before_ce_starts_a_session(self):

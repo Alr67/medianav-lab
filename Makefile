@@ -20,8 +20,8 @@ EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl \
-        wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo test-aare \
-        demo-aare-app wince-radio test-radio
+        wince-gps test-gps test-gps-ui test-nmea wince-projection test-projection test-aoa-peer demo-projection test-projection-demo \
+        test-aare demo-aare-app wince-radio test-radio wince-appmain test-appmain
 test: build/ui-test build/rgb565-test build/radio-test build/appmain-ui-test
 	./build/appmain-ui-test
 	./build/ui-test
@@ -75,6 +75,9 @@ build/libcoredll.a build/libwave.a build/libdriver.a: | build
 
 CE_TARGET := -target mipsel-pc-wince6.0-gnu -march=mips2 -ffreestanding -fno-builtin -nostdlib
 CE_CC = "$(RETRO)/bin/clang" $(CE_TARGET) $(CFLAGS_LAB) -Iplatform/wince/include -fuse-ld=lld
+PROJECTION_APPS := build/rt/projection.exe build/rt/AppMain.exe
+
+include projection/rt.mk
 
 NMEA := gps/stream.c gps/stream.h app/lab.h radio/radio.h $(MINMEA)/minmea.c $(MINMEA)/minmea.h
 GPS := $(NMEA) platform/wince/gps.c platform/wince/gps.h $(wildcard platform/wince/include/*.h) build/libdriver.a
@@ -111,16 +114,6 @@ build/recovery-check.exe: tests/recovery_wince.c build/projection-audio.c build/
 	$(CE_CC) -DLAB_PROJECTION -Ibuild $(filter-out build/projection-audio.c,$(filter %.c %.a,$^)) \
 	    -Wl,-e,WinMain,--no-insert-timestamp -o $@
 
-build/aausb-check.exe build/projection.exe build/aau.dll: CFLAGS_LAB += -Itests/include -I$(AA)/platform/ehci -isystem $(AA)/platform/wince
-build/aausb-check.exe build/projection.exe build/aau.dll: platform/wince/include/windows.h platform/wince/include/string.h tests/include/winioctl.h \
-                                    $(AA)/platform/ehci/ehci.h $(AA)/platform/wince/aausb.h build/libdriver.a
-build/aausb-check.exe build/projection.exe: tests/accessory_wince.c tests/accessory_wince.h
-build/aausb-check.exe: tests/aausb_wince.c
-# LLD places DWORD export tables after the NUL-terminated DLL name. Keep its size a multiple of four.
-build/aau.dll: tests/sync_wince.c tests/include/pkfuncs.h tests/include/stdio.h Makefile \
-               $(AA)/platform/wince/aausb.c $(AA)/platform/wince/aausb.def $(AA)/platform/ehci/ehci.c build/libcoredll.a
-	$(CE_CC) -shared -D__asm=lab_mips_sync $(filter %.c %.def %.a,$^) -Wl,-e,DllMain,--no-insert-timestamp -o $@
-
 build/bearssl/libbearssl.a: $(BEARSSL)/Makefile $(wildcard $(BEARSSL)/src/*/*.c $(BEARSSL)/src/*.h $(BEARSSL)/inc/*.h) \
                             platform/wince/include/windows.h platform/wince/include/string.h tests/include/wincrypt.h Makefile | build
 	$(MAKE) -s -B -C "$(BEARSSL)" lib BUILD="$(CURDIR)/build/bearssl" \
@@ -140,33 +133,32 @@ build/video/%.o: $(H264BSD)/src/%.c $(wildcard $(H264BSD)/src/*.h) tests/include
 build/core-path: FORCE | build
 	@echo '$(abspath $(AA))' | cmp -s - $@ || echo '$(abspath $(AA))' > $@
 FORCE:
-build/aau.dll build/aausb-check.exe build/mic-check.exe build/recovery-check.exe build/projection.exe: build/core-path
+build/mic-check.exe build/recovery-check.exe $(PROJECTION_APPS): build/core-path
 
 # Keep the voice-first experiment separate from the unmodified test-mic baseline.
 build/projection-audio.c: $(AA)/platform/windows/audio.c third_party/medianav-android-auto/ce-audio.patch build/core-path | build
 	patch --batch --forward --fuzz=0 --reject-file=- --output=$@ $< < $(word 2,$^)
 
-build/phone-core/aa.c build/phone-core/aa.h &: $(AA)/core/aa.c $(AA)/core/aa.h third_party/medianav-android-auto/phone-media.patch build/core-path | build
-	mkdir -p $(@D)
-	cp $(filter %.c %.h,$^) $(@D)
-	patch --batch --forward --fuzz=0 --reject-file=- -d $(@D) -p2 < $(filter %.patch,$^)
-
-RT_APPS := build/rt/projection.exe build/rt/AppMain.exe
-PROJECTION_APPS := build/projection.exe $(RT_APPS)
 $(PROJECTION_APPS): $(APP) $(HEADERS) platform/wince/main.c tests/projection_wince.c tests/projection_wince.h \
                       $(AA)/platform/wince/wait.c $(AA)/platform/wince/wait.h \
                       projection/video.c projection/video.h projection/rgb565.c projection/rgb565.h \
-                      projection/phone_media.h \
+                      projection/phone_media.h projection/rt_session.c projection/rt_session.h \
                       tests/include/memory.h tests/include/stdio.h \
                       $(H264BSD)/src/h264bsd_decoder.h $(H264_OBJECTS) \
-                      $(AA)/core/pb.h $(AA)/platform/windows/win.h \
+                      $(AA)/core/aa.h $(AA)/platform/windows/win.h \
                       build/projection-audio.c $(AA)/platform/windows/down3.c $(AA)/platform/windows/down3.h \
-                      build/bearssl/libbearssl.a build/libwave.a
-build/projection.exe: projection/phone_media.c build/phone-core/aa.c build/phone-core/aa.h $(AA)/core/pb.c
-build/projection.exe: CFLAGS_LAB += -Ibuild/phone-core
+                      build/libwave.a
 $(PROJECTION_APPS): CFLAGS_LAB += -DLAB_PROJECTION -Itests -Iprojection -I$(AA)/core -I$(AA)/platform/windows \
-                                   -I$(BEARSSL)/inc -I$(H264BSD)/src -fno-strict-aliasing -ffunction-sections -fdata-sections
+                                   -isystem $(AA)/platform/wince -I$(H264BSD)/src -fno-strict-aliasing -ffunction-sections -fdata-sections
 $(PROJECTION_APPS): CE_LDFLAGS += -Wl,--gc-sections
+build/rt/AppMain.exe: private CFLAGS_LAB += -DLAB_APPMAIN
+
+# Programs that load the Au1300 driver.
+build/aausb-check.exe: tests/aausb_wince.c build/libcoredll.a
+build/aausb-check.exe $(PROJECTION_APPS): tests/accessory_wince.c tests/accessory_wince.h \
+                      $(RT)/drivers/au1300/aausb.h $(RT)/drivers/au1300/ehci.h \
+                      tests/include/wincrypt.h tests/include/winioctl.h platform/wince/include/windows.h $(RT_LIBS)
+build/aausb-check.exe $(PROJECTION_APPS): CFLAGS_LAB += -Itests/include -I$(RT)/drivers/au1300 $(RT_INCLUDES)
 
 build/medianav.exe build/medianav-gps.exe build/medianav-radio.exe build/storage-check.exe build/audio-check.exe build/mic-check.exe \
 build/duplex-check.exe build/aausb-check.exe build/gps-check.exe $(PROJECTION_APPS) build/radio-check.exe: build/libcoredll.a Makefile
@@ -179,13 +171,14 @@ test-rom: | build
 	PYTHONPATH=rom $(PYTHON) -B tests/board.py "$(QEMU)"
 
 EHCI_FLAGS := --target=mipsel-none-elf -march=mips32 -mabi=32 -mno-abicalls -G0 -fno-pic \
-              -ffreestanding -fno-stack-protector -O2 -Wall -Wextra -Werror -Itests/ehci -I$(AA)/platform/ehci
+              -ffreestanding -fno-stack-protector -O2 -Wall -Wextra -Werror -Itests/ehci -I$(RT)/drivers/au1300 -I$(RT)/core/include
 
-test-ehci: | build
+test-ehci: build/rt/checkout | build
 	$(CLANG) $(EHCI_FLAGS) -c tests/ehci/start.S -o build/start.o
 	$(CLANG) $(EHCI_FLAGS) -c tests/ehci/guest.c -o build/guest.o
-	$(CLANG) $(EHCI_FLAGS) -c $(AA)/platform/ehci/ehci.c -o build/ehci.o
-	ld.lld -m elf32ltsmip -T tests/ehci/guest.ld -o build/ehci.elf build/start.o build/guest.o build/ehci.o
+	$(CLANG) $(EHCI_FLAGS) -c $(RT)/drivers/au1300/ehci.c -o build/ehci.o
+	$(CLANG) $(EHCI_FLAGS) -c $(RT)/core/src/aoa.c -o build/aoa.o
+	ld.lld -m elf32ltsmip -T tests/ehci/guest.ld -o build/ehci.elf build/start.o build/guest.o build/ehci.o build/aoa.o
 	llvm-objcopy -O binary build/ehci.elf build/ehci.bin
 	PYTHONPATH=rom $(PYTHON) -B tests/ehci.py "$(QEMU)" build/ehci.bin
 
@@ -193,7 +186,7 @@ test-desktop: | build
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/boot.py "$(QEMU)" "$(IMAGE)" --desktop
 
-test-aausb: build/aausb-check.exe build/aau.dll
+test-aausb: build/aausb-check.exe build/rt/rtaausb.dll
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/aausb.py "$(QEMU)" "$(IMAGE)"
 
@@ -201,20 +194,22 @@ test-aoa-peer: test-ehci
 	PYTHONPATH=rom $(PYTHON) -B tests/aoa_peer.py "$(QEMU)" build/ehci.bin
 	PYTHONPATH=rom $(PYTHON) -B tests/test_aare_app.py
 
-test-projection: build/projection.exe build/aau.dll build/recovery-check.exe web
+wince-projection: build/rt/projection.exe build/rt/rtaausb.dll
+
+test-projection: wince-projection build/recovery-check.exe web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" recovery
 	PYTHONPATH=rom $(PYTHON) -B tests/projection.py "$(QEMU)" "$(IMAGE)"
 	PYTHONPATH=rom $(PYTHON) -B tests/projection_audio.py "$(QEMU)" "$(IMAGE)"
 
-test-aare: build/projection.exe build/aau.dll build/phone.h264 web
+test-aare: wince-projection build/phone.h264 web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	bash tests/aare/build.sh "$(AARE)"
 	PYTHONPATH=rom $(PYTHON) -B tests/aare_projection.py "$(QEMU)" "$(IMAGE)" "$$(cat build/aare/classpath.txt)"
 
-demo-aare-app: build/projection.exe build/aau.dll
+demo-aare-app: wince-projection
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
-	PYTHONPATH=rom $(PYTHON) -B tests/aare_app.py "$(QEMU)" "$(IMAGE)" "$${AARE_DEVICE:?Set AARE_DEVICE to the Android test serial}"
+	PYTHONPATH=rom $(PYTHON) -B tests/aare_app.py "$(QEMU)" "$(IMAGE)" "$${AARE_DEVICE:?Set AARE_DEVICE to the Android test serial}" $(AARE_PIN)
 
 build/phone-screen: tests/phone_screen.c app/raster.c $(HEADERS) | build
 	$(CC) $(CFLAGS_LAB) $(filter %.c,$^) -o $@
@@ -228,7 +223,7 @@ build/phone.h264: build/phone.yuv Makefile
 	x264 --log-level warning --no-progress --input-res 800x480 --fps 30 --threads 1 \
 	    --profile baseline --preset ultrafast --qp 10 --keyint 1 --colormatrix smpte170m --aud -o $@ $<
 
-demo-projection test-projection-demo: build/projection.exe build/aau.dll build/phone.h264
+demo-projection test-projection-demo: wince-projection build/phone.h264
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/phone_demo.py "$(QEMU)" "$(IMAGE)" $(if $(filter demo-projection,$@),--display,--check)
 
@@ -291,56 +286,14 @@ test-storage test-audio test-mic test-duplex test-gps:
 	PYTHONPATH=rom $(PYTHON) -B tests/guest_io.py "$(QEMU)" "$(IMAGE)" "$(@:test-%=%)"
 
 test-aa: | build
-	$(CC) $(CFLAGS_LAB) -Iprojection -I$(AA)/core tests/phone_media.c projection/phone_media.c $(AA)/core/pb.c -o build/phone-media
-	./build/phone-media
 	$(CC) -O2 -I$(AA)/platform/wince $(AA)/tests/test_wait.c \
 	    $(AA)/platform/wince/wait.c $(AA)/platform/wince/night.c -o build/aa-wait
 	./build/aa-wait
-	$(CC) -O2 -I$(AA)/platform/ehci $(AA)/tests/test_ehci.c \
-	    $(AA)/platform/ehci/ehci.c -o build/aa-ehci
-	./build/aa-ehci
-	$(CC) -O2 -I$(AA)/platform/dshow $(AA)/tests/test_filler.c \
-	    $(AA)/platform/dshow/filler.c -o build/aa-filler
-	./build/aa-filler
 	$(CC) -O2 -I$(AA)/platform/windows $(AA)/tests/test_down3.c \
 	    $(AA)/platform/windows/down3.c -lm -o build/aa-down3
 	./build/aa-down3
 
-include projection/rt.mk
-
-.PHONY: wince-rt demo-rt test-rt test-rt-aare probe-rt
-wince-rt: build/rt/projection.exe build/rt/rtaausb.dll
-$(RT_APPS): projection/rt_session.c projection/rt_session.h projection/rt_driver.h \
-                        tests/accessory_wince.c tests/accessory_wince.h $(AA)/core/aa.h \
-                        $(RT)/drivers/au1300/aausb.h $(RT)/drivers/au1300/ehci.h \
-                        tests/include/wincrypt.h tests/include/winioctl.h platform/wince/include/windows.h \
-                        $(RT_LIBS)
-$(RT_APPS): private CFLAGS_LAB += -DLAB_RT -Itests/include -I$(RT)/drivers/au1300 \
-                        -isystem $(AA)/platform/wince $(RT_INCLUDES)
-
-demo-rt test-rt: wince-rt build/phone.h264
-demo-rt:
-	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
-	PYTHONPATH=rom $(PYTHON) -B tests/phone_demo.py "$(QEMU)" "$(IMAGE)" --rt --display
-
-test-rt: web
-	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
-	PYTHONPATH=rom $(PYTHON) -B tests/phone_demo.py "$(QEMU)" "$(IMAGE)" --rt --check
-	PYTHONPATH=rom $(PYTHON) -B tests/projection.py "$(QEMU)" "$(IMAGE)" --rt
-	PYTHONPATH=rom $(PYTHON) -B tests/projection_audio.py "$(QEMU)" "$(IMAGE)" --rt
-
-probe-rt: wince-rt
-	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
-	PYTHONPATH=rom $(PYTHON) -B tests/rt_limits.py "$(QEMU)" "$(IMAGE)"
-
-test-rt-aare: wince-rt build/phone.h264 web
-	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
-	bash tests/aare/build.sh "$(AARE)"
-	PYTHONPATH=rom $(PYTHON) -B tests/aare_projection.py "$(QEMU)" "$(IMAGE)" "$$(cat build/aare/classpath.txt)" --rt
-
-.PHONY: wince-appmain test-appmain
 wince-appmain: build/rt/AppMain.exe build/rt/rtaausb.dll
-build/rt/AppMain.exe: private CFLAGS_LAB += -DLAB_APPMAIN
 
 test-appmain: wince-appmain
 	@test -n "$(IMAGE)" && test -n "$(SIM)" || { echo "Set IMAGE and SIM to the private CE kernel and MICOM fixture" >&2; exit 1; }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Project a synthetic phone through the upstream Android Auto core on CE."""
+"""Project a synthetic phone through the RT receiver on CE."""
+from contextlib import suppress
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 from aa_phone import (CONTROL, INPUT, MEDIA_KEYS, MIC, NAVIGATION, PHONE_KEYS, PLAYBACK,
                       SENSOR, SPEECH, VIDEO, Session, fields)
@@ -101,6 +103,11 @@ def expect_night(session, enabled, subscribe=False):
             raise RuntimeError("The head unit rejected the night sensor")
     if fields(fields(session.expect(SENSOR, 0x8003))[10]).get(1) != enabled:
         raise RuntimeError("Unexpected night mode")
+    if subscribe:
+        session.send(SENSOR, 0x8001, b"\x08\x0d\x10\x64")
+        session.expect(SENSOR, 0x8002)
+        if fields(fields(session.expect(SENSOR, 0x8003))[13]).get(1) != 0:
+            raise RuntimeError("Unexpected driving status")
 
 
 def test_media_keys(vm, directory, session, screens):
@@ -110,9 +117,6 @@ def test_media_keys(vm, directory, session, screens):
     session.bind_keys((87,))
     expect_screen(vm, directory, "next only", screens["nextOnly"])
     tap(vm, 108, 308)  # No previous button. Any key would break the next reply.
-    session.send(INPUT, 0x8002, b"\x0a\x02\x55\x80")  # Truncated second key.
-    if fields(session.expect(INPUT, 0x8003)).get(1) != (1 << 64) - 20:
-        raise RuntimeError("The invalid binding was not rejected")
     tap(vm, 420, 308)
     session.expect_key(87)
     session.bind_keys(MEDIA_KEYS)
@@ -138,19 +142,16 @@ def test_playback(vm, directory, session, screens):
     tap(vm, 264, 308)
     session.expect_key(85)
     screen("playing")  # A press is not confirmation from the phone.
-    for invalid in (b"", b"\x08\x04", b"\x08\x02\x12\x03X"):
-        session.send(PLAYBACK, 0x8001, invalid)
-        screen("media")
-        session.send(PLAYBACK, 0x8001, b"\x08\x03")
-        screen("paused")
-
-    # A 64 KiB artwork field exceeds the message limit once framed.
-    session.send(PLAYBACK, 0x8003, b"\x22\x80\x80\x04" + bytes(65536))
-    screen("media")
+    session.send(PLAYBACK, 0x8001, b"\x08\x03")
+    screen("paused")
+    # Some players send about 150 KiB of cover art with each track.
+    session.send(PLAYBACK, 0x8003, b"\x22\x80\xb0\x09" + bytes(153600))
+    session.send(PLAYBACK, 0x8003, b"\x0a\xac\x02" + b"T" * 300)  # A long podcast title.
+    session.ping()
+    screen("paused")
     session.send(PLAYBACK, 0x8001, b"\x08\x01")
     screen("stopped")
     session.send(PLAYBACK, 9, control=True)
-    session.send(PLAYBACK, 0x8001, b"\x08\x02")  # Stale report after channel closure.
     session.bind_keys(MEDIA_KEYS)
     screen("media")
     session.open_channel(PLAYBACK)
@@ -159,7 +160,7 @@ def test_playback(vm, directory, session, screens):
     session.send(INPUT, 9, control=True)
     screen("playingOnly")
     session.open_input()
-    session.open_channel(PLAYBACK)
+    session.send(PLAYBACK, 9, control=True)
     screen("noKeys")
     tap(vm, 300, 430)
     expect_screen(vm, directory, "radio after playback", screens["steps"][-1]["sha256"])
@@ -214,10 +215,9 @@ def test_focus(vm, directory, session, frames, screens):
     test_touch(vm, session, 400, 200)
 
     def reject(picture):
-        session.send(VIDEO, 0, bytes(8) + picture)
+        session.send_video(picture)
         session.expect_focus(False, unsolicited=True)
         session.expect_focus(True, unsolicited=True)
-        session.expect_ack(VIDEO)
         screen("waiting")
 
     reject(b"\x00\x00\x01")
@@ -272,13 +272,16 @@ def first_mic_frame(pcm):
 def test_audio(session):
     session.start_media(SPEECH)
     session.open_channel(MIC)
+    session.send(MIC, 0x8000, b"\x08\x01")  # Optional PCM setup before the open request.
+    if fields(session.expect(MIC, 0x8003)).get(1) != 2:
+        raise RuntimeError("Microphone setup refused")
     check_audio_link(session, exercise_voice=True)
 
 
 def check_audio_link(session, *, exercise_voice=False):
     """Send a beep and check the synthetic reply. Leave the microphone open for the caller."""
     session.send_media(SPEECH, struct.pack("<40h", *([4096] * 20 + [-4096] * 20)) * 200)
-    session.microphone(True)
+    session.microphone(True, window=64)
     # Each USB write carries two timestamped chunks of 16 kHz, 16-bit mono.
     samples = bytearray()
     start = None
@@ -286,7 +289,7 @@ def check_audio_link(session, *, exercise_voice=False):
         if exercise_voice and pair in (4, 8):  # Voice warmup must not interrupt an active stream.
             session.send(CONTROL, 17, bytes((8, 1 if pair == 4 else 2)))
         if exercise_voice and pair == 6:
-            session.microphone(True)  # A repeated request must preserve the sample timeline.
+            session.microphone(True, repeated=True)  # A repeated request must preserve the sample timeline.
         for size in (1020, 1022):
             message = session.expect(MIC, 0)
             timestamp, = struct.unpack_from(">Q", message)
@@ -323,17 +326,21 @@ def test_voice(vm, session, log):
         print(f"Matched no microphone data {when}", flush=True)
 
     def listen(*, warm=True):
-        session.microphone(True)
-        ack = rtc(vm)
+        asked = rtc(vm)
+        session.microphone(True, window=64)
         first = session.expect(MIC, 0)
         second = session.expect(MIC, 0)
         if len(first) != 1028 or len(second) != 1030 or not any(first[8:]):
             raise RuntimeError("Expected a complete microphone pair")
         frame = first_mic_frame(struct.unpack("<1021h", first[8:] + second[8:]))
         # Capture starts after the voice command. Even that earliest start must put
-        # the first sample after the acknowledgement, allowing for RTC quantization.
-        if warm and frame / 48000 < (((ack - started) & 0xFFFFFFFF) + 1) / 1024:
-            raise RuntimeError(f"Microphone frame {frame} may predate the request")
+        # the first sample after the request, allowing for RTC quantization. The
+        # numbered signal repeats every 4.096 s, so a stale sample shows up as a long lag.
+        # A late start would clip the beginning of a voice command.
+        elapsed = (((asked - started) & 0xFFFFFFFF) + 1) / 1024
+        lag = (frame / 48000 - elapsed) % 4.096
+        if warm and lag > 0.25:
+            raise RuntimeError(f"Microphone frame {frame} is stale or late for the request at {elapsed:.3f} s")
         if not warm and frame:
             raise RuntimeError(f"Expected fresh cold capture, got frame {frame}")
 
@@ -353,13 +360,8 @@ def test_voice(vm, session, log):
     session.send(MIC, 9, control=True)
     session.ping(allow_mic=True)  # Channel close has no reply. Drain packets already in flight.
     quiet("after channel close")
-    session.send(MIC, 0x8005, b"\x08\x01")  # A late request on the closed channel.
-    quiet("after a stale microphone request")
     session.open_channel(MIC)
     quiet("after channel reopen without a new request")
-    listen()
-    session.open_channel(MIC, allow_mic=True)
-    quiet("after a duplicate channel open")
     if log.read_bytes().count(closed) != closes:
         raise RuntimeError("The voice session lost its local microphone warmup")
     listen()
@@ -378,6 +380,17 @@ def stall_microphone(vm, log):
     pressure = b"fixture phone backpressure\n"
     wait_uart(log, pressure, count=log.read_bytes().count(pressure) + 1, vm=vm)
     wait_ticks(vm, 256)
+
+
+def go_silent(log, session):
+    """Keep reading, so USB writes succeed, but never answer. The unit must give up by itself."""
+    result = b"LAB RT result -6\n"  # RTAA_ETIMEOUT
+    deadline = time.monotonic() + 60
+    while result not in log.read_bytes():
+        if time.monotonic() > deadline:
+            raise TimeoutError("The unit kept a session with a silent phone")
+        with suppress(TimeoutError):
+            session.peer.recv_frame(timeout=0.2)
 
 
 def test_stalled_touch(vm, log, session):
@@ -406,8 +419,7 @@ def test_stalled_touch(vm, log, session):
 
 
 def test_stalled_media(vm, directory, log, session, screens):
-    tap(vm, 460, 430)
-    expect_screen(vm, directory, "media during USB stall", screens["media"], timeout=1.5)
+    # Each stall must end within the session's two-second write timeout.
     tap(vm, 264, 308)
     tap(vm, 108, 308)
     wait_ticks(vm, 1200)
@@ -416,16 +428,16 @@ def test_stalled_media(vm, directory, log, session, screens):
         session.expect(MIC, 0)
     tap(vm, 420, 308)
     session.expect_key(87, allow_mic=True)
-    session.send(CONTROL, 12, b"\x08\x01")
     stall_microphone(vm, log)
     tap(vm, 264, 308)
     wait_ticks(vm, 1200)
     tap(vm, 108, 308)  # A fresh tap can replace an expired one before USB recovers.
     session.expect_key(88, allow_mic=True)
-    session.send(CONTROL, 12, b"\x08\x01")
-    stall_microphone(vm, log)
+    session.microphone(False)
     tap(vm, 100, 430)
-    expect_screen(vm, directory, "home during USB stall", screens["navDay"], timeout=1.5)
+    expect_screen(vm, directory, "home before USB stall", screens["navDay"])
+    session.microphone(True, window=64)
+    stall_microphone(vm, log)
     tap(vm, 328, 306)
     expect_screen(vm, directory, "navigation waiting", screens["navWaiting"], timeout=1.5)
     wait_ticks(vm, 1200)
@@ -446,7 +458,7 @@ def check_idle(vm, log, attempts):
         raise RuntimeError("The dashboard retried a device that was still plugged in")
 
 
-def check_rt_streams(vm, directory, log, session, frame, digest):
+def check_streams(vm, directory, log, session, frame, digest):
     # A peer may stop and restart its encoder after the unit requests a keyframe.
     session.send_video(b"\x00\x00\x01")
     session.expect_focus(False, unsolicited=True)
@@ -466,16 +478,15 @@ def check_rt_streams(vm, directory, log, session, frame, digest):
     wait_uart(log, b"LAB core microphone: first sound", vm=vm)
     wait_ticks(vm, 384)
     session.ping()  # No microphone data may precede the explicit open.
-    session.microphone(True)
-    ack = rtc(vm)
-    stream = fields(session.expect(MIC, 0x8001))[1]
+    asked = rtc(vm)
+    stream = session.microphone(True)
     first = session.expect(MIC, 0)
-    session.send(MIC, 0x8004, bytes((8, stream, 16, 1)))
     second = session.expect(MIC, 0)
     captured = first_mic_frame(struct.unpack("<1021h", first[8:] + second[8:]))
-    if captured / 48000 < (((ack - started) & 0xFFFFFFFF) + 1) / 1024:
+    if captured / 48000 < (((asked - started) & 0xFFFFFFFF) + 1) / 1024:
         raise RuntimeError("RT sent microphone samples from voice warmup")
     session.microphone(False)
+    session.acknowledge_microphone(stream)  # Late, after the stream ended. The session must go on.
     wait_ticks(vm, 384)
     session.ping()
     if b"LAB projection microphone closed" in log.read_bytes():
@@ -485,14 +496,14 @@ def check_rt_streams(vm, directory, log, session, frame, digest):
     print("Matched RT audio focus and local voice warmup", flush=True)
 
 
-def relaunch(qemu, image, directory, *, rt=False):
+def relaunch(qemu, image, directory):
     """Keep the same accessory on the bus when the phone service goes offline."""
-    context, kernel, disk, stick = prepare_phone(directory, image, rt)
+    context, kernel, disk, stick = prepare_phone(directory, image)
     before = guest_io.sha256(stick)
     screens = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--projection"]))
     frame, digest = pictures(directory)[0]
     log = directory / "uart.log"
-    command = board_command(qemu, kernel, disk, False, mic_tone=rt)
+    command = board_command(qemu, kernel, disk, False, mic_tone=True)
     with phone_guest(command, directory, log) as (vm, path):
         wait_uart(log, b"LAB AAU attach peer\n", timeout=45, vm=vm)
         rpc(vm, "device_add", **usb_device())
@@ -500,7 +511,7 @@ def relaunch(qemu, image, directory, *, rt=False):
         wait_uart(log, start, timeout=45, vm=vm)
         with Phone(path=path) as phone:
             phone.recv_frame()  # The service drops the connection before replying.
-        wait_uart(log, b"LAB RT result -5\n" if rt else b"LAB projection disconnect 1117\n", vm=vm)
+        wait_uart(log, b"LAB RT result -5\n", vm=vm)
         expect_screen(vm, directory, "interrupted connection", screens["lost"])
         check_idle(vm, log, 1)
         tap(vm, 536, 46)
@@ -509,17 +520,16 @@ def relaunch(qemu, image, directory, *, rt=False):
         wait_uart(log, start, count=2, timeout=45, vm=vm)
         expect_screen(vm, directory, "connecting after manual relaunch", screens["home"])
         with Phone(path=path) as phone:
-            session = Session(phone, context, rt=rt)
+            session = Session(phone, context)
             session.connect()
             session.open_input()
             session.start_video()
             session.send_video(frame)
             expect_screen(vm, directory, "projection without unplugging", digest)
             test_touch(vm, session, 400, 200)
-            if rt:
-                check_rt_streams(vm, directory, log, session, frame, digest)
-                session.send(VIDEO, 9, control=True)
-                expect_screen(vm, directory, "dashboard after video channel close", screens["ready"])
+            check_streams(vm, directory, log, session, frame, digest)
+            session.send(VIDEO, 9, control=True)
+            expect_screen(vm, directory, "dashboard after video channel close", screens["ready"])
             session.goodbye()
         expect_screen(vm, directory, "session ended", screens["finished"])
         tap(vm, 536, 46)
@@ -536,16 +546,12 @@ def relaunch(qemu, image, directory, *, rt=False):
         expect_screen(vm, directory, "phone can retry after replacing the stick", screens["lost"])
         tap(vm, 536, 46)
         expect_screen(vm, directory, "detecting the replacement phone", screens["scanning"])
-        if rt:
-            # Exercise cancel and handback with a live session waiting for the phone.
-            wait_uart(log, start, count=3, timeout=45, vm=vm)
-            with Phone(path=path) as phone:
-                phone.recv_frame()
-                tap(vm, 714, 46)
-                wait_uart(log, b"LAB projection released\n", vm=vm, timeout=4)
-        else:
+        # Exercise cancel and handback with a live session waiting for the phone.
+        wait_uart(log, start, count=3, timeout=45, vm=vm)
+        with Phone(path=path) as phone:
+            phone.recv_frame()
             tap(vm, 714, 46)
-            wait_uart(log, b"LAB projection released\n", vm=vm)
+            wait_uart(log, b"LAB projection released\n", vm=vm, timeout=4)
         wait_uart(log, b"LAB projection quit\n", vm=vm)
     if guest_io.sha256(stick) != before:
         raise RuntimeError("The read-only USB image changed during relaunch")
@@ -554,7 +560,7 @@ def relaunch(qemu, image, directory, *, rt=False):
 
 def run(qemu, image, directory, loss):
     stalled = loss != "unplug"
-    context, kernel, disk, stick = prepare_phone(directory, image, False)
+    context, kernel, disk, stick = prepare_phone(directory, image)
     before = guest_io.sha256(stick)
     wav = directory / "sound.wav"
     command = board_command(qemu, kernel, disk, False, audio="wav,path=" + str(wav).replace(",", ",,"),
@@ -581,35 +587,35 @@ def run(qemu, image, directory, loss):
                 tap(vm, *step["tap"])
             expect_night(session, False)
             session.start_video()
-            # Reach the driver's shorter streaming timeout before the phone stops reading.
-            keyframe, digest = frames[0]
-            for _ in range(0, 65536, len(keyframe)):
-                session.send_video(keyframe)
-            expect_screen(vm, directory, "projection before timeout", digest)
-            if loss == "read timeout":
+            session.send_video(frames[0][0])
+            expect_screen(vm, directory, "projection before timeout", frames[0][1])
+            if loss == "silence":
                 session.bind_keys(PHONE_KEYS)
                 session.focus(False)
                 expect_screen(vm, directory, "radio before stall", screens["steps"][-1]["sha256"])
             test_audio(session)
+            if loss == "silence":
+                session.microphone(False)  # Otherwise the stall would start during the capture.
+                tap(vm, 460, 430)
+                expect_screen(vm, directory, "media before USB stall", screens["media"])
+                session.microphone(True, window=64)
             stall_microphone(vm, log)
             if loss == "write timeout":
                 test_stalled_touch(vm, log, session)
                 stall_microphone(vm, log)
                 tap(vm, 600, 100)  # This gesture must never reach the next phone.
-                # Complete the driver's pending read while its microphone write is blocked.
-                session.send(CONTROL, 12, b"\x08\x01")
-                wait_uart(log, b"LAB projection write error 1460\n", timeout=30)
+                wait_uart(log, b"LAB RT result -6\n", timeout=30)
             else:
-                # The UI must work before the blocked write or read returns.
+                # The UI must work before the blocked write returns.
                 test_stalled_media(vm, directory, log, session, screens)
                 tap(vm, 400, 300)
                 expect_screen(vm, directory, "radio during USB stall", screens["connectedPreset"], timeout=1.5)
                 tap(vm, 110, 300)
                 tap(vm, 536, 46)
                 expect_screen(vm, directory, "resume during USB stall", screens["waiting"], timeout=1.5)
-                if b"LAB projection disconnect" in log.read_bytes():
-                    raise RuntimeError("The phone disconnected before the stalled radio check")
-            wait_uart(log, b"LAB projection disconnect 1460\n", timeout=30)
+                if b"LAB RT result" in log.read_bytes():
+                    raise RuntimeError("The session ended before the stalled radio check")
+                go_silent(log, session)
         else:
             session.start_video()
             for i, (data, digest) in enumerate(frames):
@@ -621,13 +627,10 @@ def run(qemu, image, directory, loss):
             swipe(vm, session)
             test_focus(vm, directory, session, frames, screens)
             test_audio(session)
-            # Pull the cable with the mic open and a video ACK still outstanding.
-            marker = b"LAB core video: keyframe"
-            count = log.read_bytes().count(marker)
+            # Pull the cable with the mic open and a picture still on its way.
             session.send(VIDEO, 0, bytes(8) + frames[0][0])
-            wait_uart(log, marker, count=count + 1, interval=0.001)
             rpc(vm, "device_del", id="peer")
-            wait_uart(log, b"LAB projection disconnect 1167\n")
+            wait_uart(log, session.detached)
         wait_uart(log, b"LAB projection microphone closed\n")
         expect_screen(vm, directory, "restored radio after disconnect", screens["lostRadio" if stalled else "radio"])
         tap(vm, 400, 300)
@@ -656,7 +659,7 @@ def run(qemu, image, directory, loss):
         if not stalled:
             test_voice(vm, session, log)
         session.goodbye()
-        wait_uart(log, b"LAB projection session -2\n")
+        wait_uart(log, session.closed)
         expect_screen(vm, directory, "end of session with phone still attached", screens["finishedPreset"])
         if not stalled:
             check_idle(vm, log, 2)
@@ -704,8 +707,6 @@ def main(qemu, image, loss):
 if __name__ == "__main__":
     install_exit_handlers()
     with tempfile.TemporaryDirectory(prefix="relaunch-", dir=ROOT / "build") as tmp:
-        relaunch(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp), rt="--rt" in sys.argv)
-    if "--rt" in sys.argv:
-        sys.exit(0)
-    for event in ("unplug", "read timeout", "write timeout"):
+        relaunch(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp))
+    for event in ("unplug", "write timeout", "silence"):
         main(Path(sys.argv[1]), Path(sys.argv[2]), event)

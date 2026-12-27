@@ -146,7 +146,7 @@ Both clips are 15 seconds long. The Explorer tests close the player early.
 
 For the interactive phone simulator and complete USB session, see the [projection guide](projection.md). The smaller checks below isolate each component.
 
-With Git and a host C compiler, run the lab's [media, navigation key and playback status checks](../tests/phone_media.c) and four upstream tests using a separate checkout.
+The projection build uses the CE audio module, resampler and USB settling timer from Media Nav Android Auto. With Git and a host C compiler, run the upstream tests of the last two from a separate checkout.
 
 ```sh
 git clone https://github.com/EllieCZSK/medianav-android-auto.git build/medianav-android-auto
@@ -154,27 +154,27 @@ git -C build/medianav-android-auto checkout 2104a4322d5b96d3e65e9abd85e091792e55
 make test-aa
 ```
 
-An existing checkout can be passed as `AA=/path/to/checkout`. The checks cover connection timing and day/night selection, the simulated USB host, the H.264 filler helper and microphone downsampling. They need no phone, certificates, firmware or installer. See the [integration notes](projects.md) for what remains unverified.
+An existing checkout can be passed as `AA=/path/to/checkout`. The checks cover connection timing, day/night selection and microphone downsampling. They need no phone, certificates, firmware or installer. See the [integration notes](projects.md) for what remains unverified.
 
-### Test another version of the core
+### Test another version of these components
 
-Point `AA` at any checkout of Media Nav Android Auto. Changing the path rebuilds everything that uses it. With the [projection prerequisites](projection.md#build-the-demo), run the component, USB and complete session checks together.
+Point `AA` at any checkout of Media Nav Android Auto. Changing the path rebuilds everything that uses it. The build applies a [local patch](../third_party/medianav-android-auto) to a copy of `audio.c`. It stops with `FAILED` if the surrounding code changed, or `previously applied` if the new version already contains the change. Your checkout stays unchanged.
+
+The receiver and USB driver come from [RT Android Auto for Windows CE](https://github.com/guilhem/rt-androidauto-wince). To try another revision, update both hashes in [rt.mk](../projection/rt.mk) and set `RT` to that checkout. With the [projection prerequisites](projection.md#build-the-demo), run everything together.
 
 ```sh
-make AA=/path/to/checkout IMAGE=private/NK.bin test-aa test-ehci test-aausb test-projection test-projection-demo
+make RT=/path/to/rt-androidauto-wince IMAGE=private/NK.bin test-aa test-ehci test-aausb test-projection test-projection-demo
 ```
-
-The build applies two [local patches](../third_party/medianav-android-auto) to copies of `aa.c`, `aa.h` and `audio.c`. It stops with `FAILED` if the surrounding code changed, or `previously applied` if the new version already contains a change. Update the patch in the first case and remove that part in the second. Your checkout stays unchanged.
 
 ### Exercise USB on MIPS without a ROM
 
-Use the same upstream checkout, [the lab QEMU build](emulation.md#build-the-emulator), Clang with a MIPS target, `ld.lld` and `llvm-objcopy`. After updating the board or the USB fixture, rerun `rom/build-qemu.sh` with the original archive. An older build can miss the pending read used to trigger disconnection. No kernel, CE compiler, physical USB device or phone is needed.
+Use the [RT checkout](projection.md#build-the-demo), [the lab QEMU build](emulation.md#build-the-emulator), Clang with a MIPS target, `ld.lld` and `llvm-objcopy`. After updating the board or the USB fixture, rerun `rom/build-qemu.sh` with the original archive. An older build can miss the pending read used to trigger disconnection. No kernel, CE compiler, physical USB device or phone is needed.
 
 ```sh
 make test-ehci
 ```
 
-Look for `PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout, unplug and idle handback`. The [MIPS guest](../tests/ehci/guest.c) starts the controller with idle schedules and calls the upstream [EHCI host](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/ehci/ehci.c) unchanged. Each run checks the original command, interrupt mask, asynchronous list and controller state after release.
+Look for `PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout, unplug and idle handback`. The [MIPS guest](../tests/ehci/guest.c) starts the controller with idle schedules and calls the RT driver's [EHCI host](https://github.com/guilhem/rt-androidauto-wince/blob/main/drivers/au1300/ehci.c) unchanged. Each run checks the original command, interrupt mask, asynchronous list and controller state after release.
 
 | Port at startup | Expected result |
 | --- | --- |
@@ -185,11 +185,11 @@ Look for `PASS: EHCI empty port, storage, ready and negotiated AOA echo, timeout
 
 The [optional QEMU device](../rom/usb-lab-aoa.c) implements the part of [Android Open Accessory 1.0](https://source.android.com/docs/core/interaction/accessories/aoa) used in this test. It accepts six UTF-8 strings in index order and echoes up to 16 KiB locally. It logs request numbers, indices and transfer lengths. With `make test-aoa-peer`, the same guest also tests an external echo over an unnamed socket pair. Neither mode connects to host USB or Android.
 
-Both accessory runs recover from an empty read timeout and compare 13, 512, 513, 1,024 and 16,384 bytes, plus zero-length packets. The [host test](../tests/ehci.py) checks the sequence independently and unplugs the device during a final pending read. The guest must report `EHCI_GONE` before releasing the controller. This covers the portable transport layer. Android Auto projection, CE driver loading and timing on a physical unit are outside this test.
+Both accessory runs recover from an empty read timeout and compare 13, 512, 513, 1,024 and 16,384 bytes, including the zero-length packet that ends a full one. The [host test](../tests/ehci.py) checks the sequence independently and unplugs the device during a final pending read. The guest must report `EHCI_GONE` before releasing the controller. This covers the portable transport layer. Android Auto projection, CE driver loading and timing on a physical unit are outside this test.
 
 ### Return the USB port to Windows CE
 
-This optional test runs the upstream USB driver in the guest kernel. Use the same Android Auto checkout, [CE compiler and SDK](#build-the-windows-ce-app), [lab QEMU build and trusted private kernel](emulation.md), `sfdisk` and mtools. **Use only the disposable virtual machine.** Never install the test executable or driver on a head unit.
+This optional test runs the RT USB driver in the guest kernel. Use the [RT and BearSSL checkouts](projection.md#build-the-demo), [CE compiler and SDK](#build-the-windows-ce-app), [lab QEMU build and trusted private kernel](emulation.md), `sfdisk` and mtools. **Use only the disposable virtual machine.** Never install the test executable or driver on a head unit.
 
 ```sh
 make test-aausb IMAGE=private/NK.bin
@@ -201,18 +201,18 @@ Expect the following line after the guest has read a new USB stick.
 PASS: CE AAU1: negotiation, 513-byte echo (fixture and lab phone), disconnect during read and native USB handback
 ```
 
-1. The [CE harness](../tests/accessory_wince.c) copies the driver from synthetic eMMC into guest RAM. It registers the stream driver, opens `AAU1:` and checks for an empty port.
-2. The [host test](../tests/aausb.py) runs once with QEMU's echo and again with the Python peer. The driver negotiates accessory mode and the [application](../tests/aausb_wince.c) verifies all 513 bytes of a round trip through `WriteFile` and `ReadFile`.
-3. QEMU reports the next read waiting on the empty endpoint. The test removes the device and expects zero bytes and CE error 1167 (`ERROR_DEVICE_NOT_CONNECTED`).
+1. The [CE harness](../tests/accessory_wince.c) copies the driver from synthetic eMMC into guest RAM. It registers the stream driver, opens `AAU1:` and checks that the driver reports an empty port, then an unavailable one while it holds the controller.
+2. The [host test](../tests/aausb.py) runs once with QEMU's echo and again with the Python peer. The driver negotiates accessory mode and the [application](../tests/aausb_wince.c) verifies all 513 bytes of a round trip through the CE transport.
+3. QEMU reports the next read waiting on the empty endpoint. The test removes the device and expects `RTAA_EDETACHED`.
 4. The application stops, closes and deregisters the driver. Only then does the test attach a fresh read-only FAT32 image to the same port. CE must read the marker at `\MD\HANDOFF.TXT`. The host checks that the image digest is unchanged.
 
-The build compiles [aausb.c](https://github.com/EllieCZSK/medianav-android-auto/blob/2104a4322d5b96d3e65e9abd85e091792e55397d/platform/wince/aausb.c) and the portable EHCI code from their external checkout. A [compiler adapter](../tests/sync_wince.c) implements the driver's MSVC `sync` intrinsic for Clang Retro. The test uses no installer, network, host USB or phone. It cannot verify projection or physical timing.
+The build compiles the driver from its external checkout. The test uses no installer, network, host USB or phone. It cannot verify projection or physical timing.
 
-#### Why the build produces `aau.dll`
+#### Why the driver is named `rtaausb.dll`
 
 The [tested linker](https://github.com/clang-retro/llvm/blob/e0948630aa26ab50ac5119ed1b3ae586242281b6/lld/COFF/DLL.cpp#L1285-L1311) puts the export address table immediately after the DLL name. With `aausb.dll` that string occupies ten bytes including the terminator. The resulting 32-bit export tables were misaligned. A minimal test DLL with the same issue loaded, then faulted in `GetProcAddressW` on this MIPS kernel. With aligned tables, lookup, registration and removal succeeded.
 
-The build links as `aau.dll` (eight bytes including the terminator), checks the export table bounds and alignment, then stages the DLL under its usual name `aausb.dll`. If the check fails after a toolchain change, inspect the linked PE before running the guest.
+The name `rtaausb.dll` takes twelve bytes including the terminator, which keeps the tables aligned. The test harness checks their bounds and alignment, then stages the file as `aausb.dll` on the synthetic eMMC. If the check fails after a toolchain change, inspect the linked PE before running the guest.
 
 ### Test simultaneous speech and microphone audio in CE
 

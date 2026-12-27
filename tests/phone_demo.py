@@ -80,14 +80,6 @@ class DemoPhone(Session):
     pending_tones = 0
     playing = False
     navigating = False
-    mic_session = None
-
-    def microphone(self, opened):
-        if not opened:
-            self.mic_session = None
-        super().microphone(opened)
-        if self.rt and opened:
-            self.mic_session = fields(self.expect(MIC, 0x8001))[1]
 
     def phone_key(self, report):
         code, down = decode_key(report)
@@ -120,8 +112,6 @@ class DemoPhone(Session):
                 self.check_ack(MEDIA, message[3])
                 self.pending_tones -= 1
                 continue
-            if self.rt and message[:3] == (MIC, False, 0) and self.mic_session:
-                self.send(MIC, 0x8004, bytes((8, self.mic_session, 16, 1)))
             if message[:3] != (INPUT, False, 0x8001):
                 return message
             if 4 in fields(message[3]):
@@ -187,13 +177,13 @@ def check_screen(vm, directory, index):
     raise RuntimeError(f"Missing phone screen {index}")
 
 
-def run(qemu, image, directory, display, check, rt=False):
+def run(qemu, image, directory, display, check):
     data = (BUILD / "phone.h264").read_bytes()
     offsets = [m.start() for m in re.finditer(rb"\x00\x00\x00?\x01\x09", data)] + [len(data)]
     frames = [data[i:j] for i, j in zip(offsets, offsets[1:])]
     if len(frames) != 5 or any(not 16384 < len(frame) < 512 * 1024 - 10 for frame in frames):
         raise ValueError("Expected five multi-frame H.264 pictures")
-    context, kernel, disk, stick = prepare_phone(directory, image, rt)
+    context, kernel, disk, stick = prepare_phone(directory, image)
     log = directory / "uart.log"
     wav = directory / "sound.wav"
     audio = "sdl" if display else "wav,path=" + str(wav).replace(",", ",,")
@@ -210,7 +200,7 @@ def run(qemu, image, directory, display, check, rt=False):
                               timeout=45 if check else None, vm=vm)
             picture = 2 if sessions else 0
             with Phone(path=sock) as phone:
-                session = DemoPhone(phone, context, rt=rt)
+                session = DemoPhone(phone, context)
                 session.connect()
                 session.open_input(PHONE_KEYS)
                 session.open_channel(PLAYBACK)
@@ -320,9 +310,8 @@ if __name__ == "__main__":
     parser.add_argument("image", type=Path)
     parser.add_argument("--display", action="store_true", help="use SDL for the screen and sound")
     parser.add_argument("--check", action="store_true", help="tap controls and verify the resulting screens")
-    parser.add_argument("--rt", action="store_true", help="use the RT receiver and Windows CE transport")
     args = parser.parse_args()
     if not (args.display or args.check):
         parser.error("Use --display to interact or --check for automated taps")
     with tempfile.TemporaryDirectory(prefix="phone-demo-", dir=BUILD) as tmp:
-        run(args.qemu, args.image, Path(tmp), args.display, args.check, args.rt)
+        run(args.qemu, args.image, Path(tmp), args.display, args.check)

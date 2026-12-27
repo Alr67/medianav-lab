@@ -112,9 +112,9 @@ def decode_key(body):
 
 class Session:
     timeout = 30  # seconds for each wait on the guest; the emulated CPU is slow
+    mic_stream = None
 
-    def __init__(self, peer, context: ssl.SSLContext, *, rt=False):
-        self.rt = rt
+    def __init__(self, peer, context: ssl.SSLContext):
         self.peer = peer
         self._incoming, self._outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         self._tls = context.wrap_bio(self._incoming, self._outgoing, server_side=True)
@@ -123,11 +123,11 @@ class Session:
 
     @property
     def closed(self):
-        return b"LAB RT closed\n" if self.rt else b"LAB projection session -2\n"
+        return b"LAB RT closed\n"
 
     @property
     def detached(self):
-        return b"LAB RT detached\n" if self.rt else b"LAB projection disconnect 1167\n"
+        return b"LAB RT detached\n"
 
     def send(self, channel, msg_id, body=b"", control=False):
         message = msg_id.to_bytes(2, "big") + body
@@ -162,7 +162,10 @@ class Session:
                 pass
             payload = bytes(plain)
         _require(len(payload) >= 2, "Guest message without an id")
-        return channel, bool(flags & _CHANNEL_CONTROL), int.from_bytes(payload[:2], "big"), payload[2:]
+        control, msg_id = bool(flags & _CHANNEL_CONTROL), int.from_bytes(payload[:2], "big")
+        if (channel, control, msg_id) == (MIC, False, 0) and self.mic_stream:
+            self.acknowledge_microphone(self.mic_stream)  # Lets the unit send another packet.
+        return channel, control, msg_id, payload[2:]
 
     def expect(self, channel, msg_id, control=False, *, interactive=False, allow_mic=False):
         """Wait for a specific reply, optionally draining live microphone packets."""
@@ -216,10 +219,21 @@ class Session:
         self.send(CONTROL, 11, b"\x08\x01")
         _require(fields(self.expect(CONTROL, 12, allow_mic=allow_mic)).get(1) == 1, "Wrong ping response")
 
-    def microphone(self, opened):
-        self.send(MIC, 0x8005, bytes((8, opened)))
-        reply = fields(self.expect(MIC, 0x8006, allow_mic=not opened))
+    def microphone(self, opened, *, window=1, repeated=False):
+        """Return the new stream's id. The window is how many packets may await acknowledgement."""
+        if not opened:
+            self.mic_stream = None
+        self.send(MIC, 0x8005, bytes((8, opened, 32, window)) if opened else b"\x08\x00")
+        reply = fields(self.expect(MIC, 0x8006, allow_mic=not opened or repeated))
         _require(reply.get(1) == 0, "Microphone request refused")
+        if opened and not repeated:
+            start = fields(self.expect(MIC, 0x8001))
+            _require(start.get(1) == reply.get(2), f"Unexpected microphone stream: {start}")
+            self.mic_stream = start[1]
+        return self.mic_stream
+
+    def acknowledge_microphone(self, stream):
+        self.send(MIC, 0x8004, bytes((8, stream, 16, 1)))
 
     def open_input(self, keys=()):
         self.open_channel(INPUT)
@@ -243,7 +257,7 @@ class Session:
         config = fields(self.expect(channel, 0x8003))
         _require(config.get(1) == 2 and config.get(2, 0) >= 1 and config.get(3) in (0, b"\0"), f"Bad media config: {config}")
         if channel == VIDEO:
-            self.expect_focus(True, unsolicited=self.rt)
+            self.expect_focus(True, unsolicited=True)
         self.send(channel, 0x8001, bytes((0x08, channel, 0x10, 0)))  # start: session, configuration 0
 
     def start_video(self):

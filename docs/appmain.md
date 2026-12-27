@@ -6,7 +6,7 @@ On Media Nav 9.1.3, the original MicomManager starts the lab dashboard from `\St
 
 ## Reproduce the boot
 
-Run `make test` with a C compiler and Python for the host checks. For the MIPS build, follow the [RT setup](rt-androidauto.md#try-it) and run `make wince-appmain`. This produces `build/rt/AppMain.exe` and `build/rt/rtaausb.dll` with the same licensing and source requirements as the RT build.
+Run `make test` with a C compiler and Python for the host checks. For the MIPS build, follow the [projection setup](projection.md#build-the-demo) and run `make wince-appmain`. This produces `build/rt/AppMain.exe` and `build/rt/rtaausb.dll` with the same [licensing requirements](projection.md#build-the-demo) as the projection demo.
 
 The integration check requires the private simulator directory `SIM` and a matching CE kernel. Keep them outside version control. The standard lab QEMU build lacks the required board devices.
 

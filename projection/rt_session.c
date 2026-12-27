@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* CE dashboard bindings for the optional GPL-3.0-only receiver. */
+/* CE dashboard bindings for the GPL-3.0-only receiver. */
 #include "rt_session.h"
 #include <rtaa_wince.h>
 #include "ehci.h"
@@ -10,19 +10,17 @@
 #include "phone_media.h"
 #include "lab.h"
 
-uint32_t lab_bound_keys(const rtaa_receiver *);
-int lab_video_focus(rtaa_receiver *, bool);
 void plat_mic_request(void);
 
 _Static_assert(RTAA_CE_CHUNK == EHCI_BULK_MAX, "CE transport must fit a full bulk transfer");
-enum { POLL_MS = 10 };
+enum { POLL_MS = 10, NIGHT = 10, DRIVING = 13 };
 static rtaa_receiver *receiver;
 static rtaa_wince port;
 static rtaa_transport usb;
 static const char *cert, *key;
 static BYTE pin[32];
-static unsigned bindings;
-static int dark, sensor_due, recover, video_open;
+static unsigned bindings, sensors_due;
+static int dark, recover, video_open;
 static struct {
     int open, voice, second, stalled;
     uint64_t us;
@@ -57,7 +55,11 @@ static int verify_phone(void *ctx, const uint8_t fingerprint[32])
     (void)ctx;
     if (!memcmp(pin, fingerprint, sizeof pin))
         return 0;
-    NKDbgPrintfW(L"LAB RT pin rejected\n");
+    char hex[65];
+    for (int i = 0; i < 64; ++i)
+        hex[i] = "0123456789abcdef"[fingerprint[i / 2] >> (i & 1 ? 0 : 4) & 15];
+    hex[64] = 0;
+    NKDbgPrintfW(L"LAB RT pin rejected %hs\n", hex);
     return -1;
 }
 
@@ -185,17 +187,16 @@ static int subscribe(void *ctx, uint32_t type, int64_t interval)
 {
     (void)ctx;
     (void)interval;
-    if (type != 10)
+    if (type != NIGHT && type != DRIVING)
         return RTAA_ENOTSUP;
-    sensor_due = 1;
+    sensors_due |= 1u << type;
     return RTAA_OK;
 }
 
 static void unsubscribe(void *ctx, uint32_t type)
 {
     (void)ctx;
-    (void)type;
-    sensor_due = 0;
+    sensors_due &= ~(1u << type);
 }
 
 static int status(void *ctx, const rtaa_media_status *s)
@@ -219,17 +220,25 @@ static void reset(void *ctx)
     plat_playback(LAB_UNREPORTED);
 }
 
+static void state(void *ctx, rtaa_state next, int error)
+{
+    (void)ctx;
+    (void)error;
+    if (next == RTAA_CONNECTED)
+        NKDbgPrintfW(L"LAB RT connected\n");
+}
+
 int rt_begin(HANDLE dev, int night)
 {
     dark = night;
-    sensor_due = recover = bindings = video_open = mic.voice = 0;
+    sensors_due = recover = bindings = video_open = mic.voice = 0;
     const rtaa_allocator memory = {NULL, allocate, release};
     rtaa_receiver_config c = {
         .memory = memory, .memory_limit = 2 * 1024 * 1024,
         .tls = {.memory = memory, .certificate = (const BYTE *)cert, .certificate_size = strlen(cert) + 1,
                 .private_key = (const BYTE *)key, .private_key_size = strlen(key) + 1,
                 .random = entropy, .peer_fingerprint = verify_phone},
-        .sink = {.start = start, .data = data, .stop = stop, .video_focus = focus, .audio_focus = sound,
+        .sink = {.state = state, .start = start, .data = data, .stop = stop, .video_focus = focus, .audio_focus = sound,
                  .microphone = capture, .voice_session = voice, .sensor_start = subscribe, .sensor_stop = unsubscribe,
                  .media_status = status, .media_metadata = metadata, .media_info_reset = reset},
         .geometry = {LAB_WIDTH, LAB_HEIGHT, 0, 0, 0, 0, LAB_WIDTH, LAB_HEIGHT},
@@ -237,13 +246,13 @@ int rt_begin(HANDLE dev, int night)
             [RTAA_VIDEO] = {AA_CH_VIDEO, AA_VIDEO_MSG_MAX}, [RTAA_INPUT] = {AA_CH_INPUT, 4096},
             [RTAA_MEDIA] = {AA_CH_MEDIA, AA_MSG_MAX}, [RTAA_SYSTEM] = {AA_CH_SYSTEM, AA_MSG_MAX},
             [RTAA_SPEECH] = {AA_CH_SPEECH, AA_MSG_MAX}, [RTAA_SENSOR] = {AA_CH_SENSOR, 4096},
-            [RTAA_MIC] = {AA_CH_MIC, 4096}, [RTAA_MEDIA_INFO] = {9, AA_MSG_MAX},
+            [RTAA_MIC] = {AA_CH_MIC, 4096}, [RTAA_MEDIA_INFO] = {9, AA_VIDEO_MSG_MAX}, /* Track messages carry cover art. */
         },
         .name = "Media Nav Lab", .manufacturer = "Lab", .model = "CE",
         .io_timeout_ms = POLL_MS, .write_timeout_ms = 2000, .version_write_timeout_ms = 5000,
         .heartbeat_ms = 1000, .session_timeout_ms = 10000, .idle_ping_after_open = true,
         .initial_video_focus = true, .video_fps = 30, .microphone_status_first = true,
-        .sensor_mask = RTAA_SENSOR_NIGHT, .input_keycode_count = PHONE_KEY_COUNT,
+        .sensor_mask = RTAA_SENSOR_NIGHT | RTAA_SENSOR_DRIVING, .input_keycode_count = PHONE_KEY_COUNT,
     };
     memcpy(c.input_keycodes, phone_codes, sizeof phone_codes);
     int rc = rtaa_wince_open(&port, dev, &usb);
@@ -283,16 +292,18 @@ int rt_poll(void)
     if (video_open && !open)
         plat_show(0);
     video_open = open;
-    unsigned mask = lab_bound_keys(receiver);
+    unsigned mask = rtaa_receiver_bound_keys(receiver);
     if (mask != bindings)
         plat_phone_keys(bindings = mask);
-    if (sensor_due) {
-        sensor_due = 0;
+    if (sensors_due & RTAA_SENSOR_NIGHT)
         rtaa_receiver_night(receiver, dark);
-    }
+    /* shortcut: always unrestricted in the emulator. Use a trusted vehicle state before a road test. */
+    if (sensors_due & RTAA_SENSOR_DRIVING)
+        rtaa_receiver_driving(receiver, 0);
+    sensors_due = 0;
     if (recover) {
-        recover = 0;
-        rtaa_receiver_request_keyframe(receiver);
+        /* The receiver spaces requests by two seconds. Ask again until it accepts. */
+        recover = rtaa_receiver_request_keyframe(receiver) == RTAA_AGAIN;
     }
     drain();
     return 0;
@@ -322,5 +333,5 @@ void aa_night(int enabled)
 
 void aa_video_focus(int projected)
 {
-    lab_video_focus(receiver, projected);
+    rtaa_receiver_video_focus(receiver, projected);
 }
