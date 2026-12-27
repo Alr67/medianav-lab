@@ -66,7 +66,7 @@ make test-projection-demo IMAGE=private/NK.bin
 | --- | --- |
 | `test-aoa-peer` | Without a ROM, the portable USB host and synthetic accessory handle transfers up to 16 KiB, partial socket writes, bad lengths and disconnects. |
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
-| `test-projection` | Each scenario runs two sessions in one boot. The checks cover the client identity, eight advertised services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. A separate run checks audio during screen changes and disconnection. |
+| `test-projection` | The three disconnection scenarios each run two sessions in one boot. The checks cover the client identity, eight advertised services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. Separate runs check audio during screen changes, between announcements and across disconnections. |
 | `test-projection-demo` | The four phone screens span multiple transfers. Automated taps visit the radio and media tabs before and after the interruption. The host checks distinctive pixels, all eight recorded tones, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
 | [`test-aare`](#check-against-a-second-phone-implementation) | A separate JVM runs AARE's phone protocol stack against the same CE binary. It rejects the wrong guest certificate, then verifies two connections, touch, key reports, playback status, speech, microphone data, day mode and video focus. |
 
@@ -86,7 +86,9 @@ The [audio check](../tests/projection_audio.py) sends two seconds of distinct to
 
 A second boot starts with speech at **3/10**. The phone stops reading microphone packets, blocking a USB write. The dashboard must still mute all three output streams. After the touch and audio buffers settle, every recorded sample must be zero through reconnection and the start of new playback. **Rétablir** must bring back all four tones at the previous level. The [CE adapter](../tests/projection_wince.c) applies `waveOutSetVolume` to each open phone stream before its first write and on each adjustment. The gain curve is specific to the tested kernel.
 
-On unplug and on orderly shutdown, the lab calls `waveOutReset` on all open outputs. Reusing the 16 kHz handles after reset left a few samples of the previous speech or alert in the next connection's silent prefill. CE now closes those two outputs and opens them again on demand. The 48 kHz media output stays open to preserve the microphone clock.
+Another check alternates four 80 ms announcements between speech and alerts over silent stereo media. It checks the level and duration of each announcement and every sample in the gaps. Reusing a drained 16 kHz output on this CE image replayed two samples from the previous announcement. The lab now reopens that output when a new packet arrives and all its queued buffers are done. It reapplies the current volume before writing.
+
+On unplug and on orderly shutdown, the lab calls `waveOutReset` on all open outputs and closes the two 16 kHz streams. The 48 kHz media output stays open to preserve the microphone clock.
 
 ## Check against a second phone implementation
 

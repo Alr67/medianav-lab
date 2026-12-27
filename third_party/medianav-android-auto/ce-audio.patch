@@ -1,8 +1,41 @@
 --- a/platform/windows/audio.c
 +++ b/platform/windows/audio.c
-@@ -83,8 +83,15 @@
+@@ -80,18 +80,77 @@
+     }
+ }
+
 +#ifdef LAB_PROJECTION
 +void audio_handle(int i, HWAVEOUT stream);
++
++static int drained(int i)
++{
++    int j;
++    for (j = 0; j < OUT_BUFS; j++) {
++        DWORD flags = out[i].hdr[j].dwFlags;
++        if ((flags & WHDR_PREPARED) && !(flags & WHDR_DONE)) return 0;
++    }
++    return 1;
++}
++
++/* This CE resampler retains the final sample across a gap on a 16 kHz handle. */
++static unsigned close_prompt(int i)
++{
++    int j;
++    unsigned error;
++    HWAVEOUT device = out[i].h;
++    for (j = 0; j < OUT_BUFS; j++) {
++        WAVEHDR *h = &out[i].hdr[j];
++        if (h->dwFlags & WHDR_PREPARED) {
++            error = waveOutUnprepareHeader(device, h, sizeof *h);
++            if (error) return error;
++        }
++    }
++    audio_handle(i, NULL);
++    error = waveOutClose(device);
++    if (!error) out[i].h = NULL;
++    else audio_handle(i, device);
++    return error;
++}
 +#endif
 +
  void plat_audio(int ch, const uint8_t *pcm, size_t len)
@@ -16,8 +49,17 @@
      if (!out[i].rec_tried) {
          out[i].rec_tried = 1;
          out[i].rec = record_open(rec_name[i]);
-@@ -92,6 +99,19 @@
+     }
      if (out[i].rec) fwrite(pcm, 1, len, out[i].rec);
++#ifdef LAB_PROJECTION
++    if (i && out[i].h && drained(i)) {
++        unsigned error = close_prompt(i);
++        if (error) {
++            plat_log("prompt close failed on channel %d: %u", ch, error);
++            return;
++        }
++    }
++#endif
      if (!out[i].h && !out[i].failed) {
          WAVEFORMATEX f = { 0 };
 +#ifdef _WIN32_WCE
@@ -36,7 +78,7 @@
          f.wFormatTag = WAVE_FORMAT_PCM;
          f.nChannels = i == 0 ? 2 : 1;
          f.nSamplesPerSec = i == 0 ? 48000 : 16000;
-@@ -102,9 +122,14 @@
+@@ -102,9 +161,15 @@
              plat_log("cannot open audio output for channel %d", ch);
              out[i].failed = 1;
              out[i].h = NULL;
@@ -46,6 +88,7 @@
 +        }
 +#ifdef LAB_PROJECTION
 +        if (out[i].h) audio_handle(i, out[i].h);
++        else if (i) out[i].failed = 0;  /* retry a transient prompt open on the next packet */
 +#endif
 +    }
 +    if (!out[i].h) return;
@@ -54,35 +97,22 @@
      refill(ch, i);
      for (; len; pcm += k, len -= k) {
          k = len < OUT_BYTES ? len : OUT_BYTES;
-@@ -211,3 +236,37 @@
+@@ -211,3 +276,24 @@
      mic_ev = CreateEvent(NULL, FALSE, FALSE, NULL);
      CloseHandle(CreateThread(NULL, 0, mic_thread, NULL, 0, NULL));
  }
 +
 +#ifdef LAB_PROJECTION
-+/* On this CE image, reusing a reset 16 kHz handle can replay a few samples.
-+   Reopen just those streams next time. Keep the 48 kHz media clock running. */
++/* Reset queued audio at disconnect. Keep the 48 kHz media clock running. */
 +int audio_session_end(void)
 +{
-+    int i, j, ok = 1;
++    int i, ok = 1;
 +    for (i = 0; i < 3; i++) {
 +        HWAVEOUT device = out[i].h;
 +        unsigned error;
 +        if (!device) continue;
 +        error = waveOutReset(device);
-+        if (i && !error) {
-+            for (j = 0; j < OUT_BUFS && !error; j++) {
-+                WAVEHDR *h = &out[i].hdr[j];
-+                if (h->dwFlags & WHDR_PREPARED)
-+                    error = waveOutUnprepareHeader(device, h, sizeof *h);
-+            }
-+            if (!error) {
-+                audio_handle(i, NULL);
-+                error = waveOutClose(device);
-+                if (!error) out[i].h = NULL;
-+                else audio_handle(i, device);
-+            }
-+        }
++        if (i && !error) error = close_prompt(i);
 +        if (error) {
 +            plat_log("audio cleanup failed on channel %d: %u", i + AA_CH_MEDIA, error);
 +            ok = 0;

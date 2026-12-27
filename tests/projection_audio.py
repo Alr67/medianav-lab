@@ -54,6 +54,46 @@ def check_mix(frames, frequencies, gain=0.631):
                                    f"routing error {abs(error):.1f}, expected gain {gain}")
 
 
+def check_prompts(qemu, image, directory):
+    """Keep 48 kHz media running while the two mono channels drain and restart."""
+    context = make_identity(directory)
+    kernel, disk, _ = prepare_guest(directory, image, "projection.exe",
+                                    directory / "unit.pem", directory / "unit.key")
+    wav, log = directory / "prompts.wav", directory / "uart.log"
+    command = board_command(qemu, kernel, disk, False, audio="wav,path=" + str(wav).replace(",", ",,"))
+    levels = (6000, -6000, -3000, 3000)
+    with Phone() as phone, log.open("wb") as stream, phone.guest(command, directory, stream) as vm:
+        wait_uart(log, b"LAB AAU attach peer\n", timeout=45, vm=vm)
+        rpc(vm, "device_add", **phone.device())
+        session = Session(phone, context)
+        session.connect()
+        for ch in (MEDIA, SPEECH, SYSTEM):
+            session.start_media(ch)
+        for _ in range(25):
+            session.send_media(MEDIA, bytes(15360))  # Two seconds of silence.
+        for ch, level in zip((SPEECH, SYSTEM) * 2, levels):
+            session.send_media(ch, struct.pack("<h", level) * 1280)
+            wait_ticks(vm, 428)
+        wait_ticks(vm, 640)
+        session.goodbye()
+        wait_uart(log, b"LAB projection session -2\n", vm=vm)
+    samples = pcm(wav)
+    # Two seconds of media and the initial 200 ms prefill at 48 kHz.
+    if len(samples) < 48 * 2200 - 10 or any(left != right for left, right in samples):
+        raise RuntimeError("Missing or unequal prompt output")
+    pos = 0
+    for level in levels:
+        start = next((i for i in range(pos, len(samples)) if samples[i][0]), len(samples))
+        end = next((i for i in range(start, len(samples)) if not samples[i][0]), len(samples))
+        # Check the whole gap. Two samples from the last prompt used to precede the next one.
+        if (start - pos < 4800 or abs(end - start - 3840) > 3 or
+                any(abs(left - 0.126 * level) > 3 for left, _ in samples[start + 3:end - 3])):
+            raise RuntimeError(f"Unexpected prompt at frame {start}, length {end - start}")
+        pos = end
+    if any(left for left, _ in samples[pos:]):
+        raise RuntimeError("Unexpected output after the last prompt")
+
+
 def run(qemu, image, directory, *, volume=False):
     context = make_identity(directory)
     kernel, disk, stick = prepare_guest(directory, image, "projection.exe",
@@ -168,6 +208,9 @@ def run(qemu, image, directory, *, volume=False):
 
 if __name__ == "__main__":
     install_exit_handlers()
+    with tempfile.TemporaryDirectory(prefix="projection-prompts-", dir=ROOT / "build") as tmp:
+        check_prompts(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp))
+    print("PASS: separated speech and system prompts with silent gaps")
     with tempfile.TemporaryDirectory(prefix="projection-audio-", dir=ROOT / "build") as tmp:
         run(Path(sys.argv[1]), Path(sys.argv[2]), Path(tmp))
     print("PASS: stereo, speech and system audio across radio, unplug, reconnect and goodbye")
