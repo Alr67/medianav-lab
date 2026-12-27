@@ -29,15 +29,16 @@ _FIRST, _LAST, _CHANNEL_CONTROL, _ENCRYPTED = 1, 2, 4, 8  # frame flags
 _CHUNK = 16000
 
 
+def certificate(folder, name):
+    cert, key = Path(folder) / f"{name}.pem", Path(folder) / f"{name}.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
+                    "-subj", f"/CN=lab-{name}", "-keyout", key, "-out", cert],
+                   check=True, capture_output=True, timeout=60)
+    return cert, key
+
+
 def make_identity(directory: Path) -> ssl.SSLContext:
     """Writes unit.pem and unit.key for the guest. The phone's own key does not outlive this call."""
-    def certificate(folder, name):
-        cert, key = Path(folder) / f"{name}.pem", Path(folder) / f"{name}.key"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
-                        "-subj", f"/CN=lab-{name}", "-keyout", key, "-out", cert],
-                       check=True, capture_output=True, timeout=60)
-        return cert, key
-
     unit, _ = certificate(directory, "unit")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2

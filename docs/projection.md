@@ -59,6 +59,7 @@ make test-projection-demo IMAGE=private/NK.bin
 | `test-aausb` | CE loads the upstream driver, exchanges 513 bytes with each peer and [returns the port to storage](development.md#return-the-usb-port-to-windows-ce). |
 | `test-projection` | Each scenario runs two sessions in one boot. The checks cover the client identity, seven services, whole-screen pixels, taps, a swipe and day/night changes. They exercise late frames, separate codec configuration, missing or rejected pictures, manual retry and cancellation. They also verify unplug during video, USB timeouts, microphone closure, reconnection, orderly shutdown, the retained preset and an unchanged USB disk. A separate run checks audio during screen changes and disconnection. |
 | `test-projection-demo` | The four phone screens span multiple transfers. Automated taps switch to the radio and back before and after the interruption. The host checks distinctive pixels, two recorded tones, storage handback and dashboard exit. Captures appear in `build/screenshots/phone-*.ppm`. |
+| [`test-aare`](#check-against-a-second-phone-implementation) | A separate JVM runs AARE's phone protocol stack against the same CE binary. It rejects the wrong guest certificate, then verifies two connections, touch, speech, microphone data, day mode and video focus. |
 
 For a visible automated run with SDL audio, build the demo and use `PYTHONPATH=rom python3 -B tests/phone_demo.py build/qemu/qemu-system-mipsel private/NK.bin --display --check`. The WAV checks run in headless mode.
 
@@ -67,6 +68,29 @@ The [timeout tests](../tests/projection.py) leave the phone plugged in with its 
 The [audio check](../tests/projection_audio.py) sends two seconds of distinct tones on the left and right media channels, the speech stream and the system stream. It measures each frequency in 20 ms windows during a trip to the radio and back. The test allows up to 128 ms of remaining WAV output for buffered samples and request delivery. It also checks for silence during the next prefill. The WAV omits idle time and cannot predict when a car speaker goes quiet.
 
 On unplug and on orderly shutdown, the lab calls `waveOutReset` on all open outputs. Reusing the 16 kHz handles after reset left a few samples of the previous speech or alert in the next connection's silent prefill. CE now closes those two outputs and opens them again on demand. The 48 kHz media output stays open to preserve the microphone clock.
+
+## Check against a second phone implementation
+
+The optional [AARE](https://github.com/prototux/AARE/tree/9a82bb056faf87413f98d423982bdc592669ccd6/aap) check replaces the Python phone with the project's JVM protocol module and the Annex B parser from [PhoneSim](https://github.com/prototux/AARE/blob/9a82bb056faf87413f98d423982bdc592669ccd6/aap/src/test/kotlin/net/prototux/aare/aap/sim/PhoneSim.kt). The [lab adapter](../tests/aare/Bench.kt) supplies the USB transport, screen choices and test signals. The Android application, Google services and the PhoneSim TCP server stay off.
+
+Start with the demo and web build prerequisites above. Add Git, Bash, curl, GNU coreutils and a JDK (tested with OpenJDK 25 on x86-64 Linux). Set `JAVA_HOME` if the intended JDK is outside `PATH`. Fetch once from the repository root.
+
+```sh
+git clone --filter=blob:none --no-checkout https://github.com/prototux/AARE.git build/prototux-aare
+git -C build/prototux-aare sparse-checkout set --no-cone /LICENSE /aap/src/main/ /aap/src/test/kotlin/net/prototux/aare/aap/sim/PhoneSim.kt
+git -C build/prototux-aare checkout --detach 9a82bb056faf87413f98d423982bdc592669ccd6
+bash tests/aare/build.sh --fetch
+```
+
+The fetch step checks about 77 MiB of Maven artifacts against [pinned SHA-256 digests](../tests/aare/artifacts.lock). The following command runs offline. Set `AARE=/path/to/checkout` to reuse a clean local tree at the same revision.
+
+```sh
+make test-aare IMAGE=private/NK.bin
+```
+
+Expect a certificate refusal followed by `PASS: AARE with CE`. In a disposable first boot the phone must reject an unexpected guest certificate during TLS. A second boot uses the guest's exact certificate fingerprint. Each of two JVMs generates its own temporary phone identity and opens seven channels. The test checks four H.264 pictures via sample pixels, two 400 Hz bursts, 12 pairs of microphone packets per session, a switch to daytime colours, and the full radio screen before and after reconnection. It ends with an orderly goodbye and a read from an unchanged USB disk.
+
+Keep the [GPL-3.0 source](https://github.com/prototux/AARE/blob/9a82bb056faf87413f98d423982bdc592669ccd6/LICENSE), toolchain and generated classes in your local build. They retain their own licences. The normal demo and `make test` run without this optional toolchain.
 
 ## What runs where
 

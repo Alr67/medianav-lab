@@ -58,7 +58,8 @@ if (process.argv[2] === "--projection") {
   }));
   const waiting = withPhone(2), retry = withPhone(3), radio = withPhone(0);
   const preset = screenDigest(nextFrame([400, 300]));
-  console.log(JSON.stringify({ home, ready, steps, waiting, retry, radio, preset }));
+  const connectedPreset = withPhone(1);
+  console.log(JSON.stringify({ home, ready, steps, waiting, retry, radio, preset, connectedPreset }));
   process.exit(0);
 }
 if (process.argv[2] === "--gps") {

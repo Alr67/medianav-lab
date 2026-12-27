@@ -6,6 +6,7 @@ RETRO ?= build/clang-retro-core-linux-x86_64
 WINCE_SDK ?= build/wince-sdk
 POCKETHLE ?= pockethle
 AA ?= build/medianav-android-auto
+AARE ?= build/prototux-aare
 BEARSSL ?= build/bearssl-0.6
 H264BSD ?= build/h264bsd
 MINMEA ?= build/minmea
@@ -19,7 +20,7 @@ EXPORTS := lab_reset lab_set_player lab_set_phone lab_tap lab_volume lab_showing
 .DELETE_ON_ERROR:
 .PHONY: test web serve wince test-web test-wince test-aa test-rom test-ehci test-aausb test-desktop test-boot test-usb \
         test-storage test-audio test-mic test-duplex test-player test-player-h264 test-media test-media-sdl \
-        wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo
+        wince-gps test-gps test-gps-ui test-nmea test-projection test-aoa-peer demo-projection test-projection-demo test-aare
 test: build/ui-test build/rgb565-test
 	./build/ui-test
 	./build/rgb565-test
@@ -165,6 +166,11 @@ test-projection: build/projection.exe build/aau.dll web
 	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/projection.py "$(QEMU)" "$(IMAGE)"
 	PYTHONPATH=rom $(PYTHON) -B tests/projection_audio.py "$(QEMU)" "$(IMAGE)"
+
+test-aare: build/projection.exe build/aau.dll build/phone.h264 web
+	@test -n "$(IMAGE)" || { echo "Set IMAGE to a local NK.bin" >&2; exit 1; }
+	bash tests/aare/build.sh "$(AARE)"
+	PYTHONPATH=rom $(PYTHON) -B tests/aare_projection.py "$(QEMU)" "$(IMAGE)" "$$(cat build/aare/classpath.txt)"
 
 build/phone-screen: tests/phone_screen.c app/raster.c $(HEADERS) | build
 	$(CC) $(CFLAGS_LAB) $(filter %.c,$^) -o $@
