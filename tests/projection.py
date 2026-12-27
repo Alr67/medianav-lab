@@ -182,7 +182,8 @@ def test_audio(session):
     print("Matched 12 pairs of microphone packets during playback", flush=True)
 
 
-def run(qemu, image, directory):
+def run(qemu, image, directory, loss):
+    stalled = loss != "unplug"
     context = make_identity(directory)
     kernel, disk, stick = prepare_guest(directory, image, "projection.exe",
                                        directory / "unit.pem", directory / "unit.key")
@@ -193,7 +194,7 @@ def run(qemu, image, directory):
     screens = json.loads(subprocess.check_output(["node", "tests/compare.mjs", "--projection"]))
     frames = pictures(directory)
     log = directory / "uart.log"
-    with (Phone() as phone, Phone("replug") as replug, log.open("wb") as stream,
+    with (Phone(small_buffer=stalled) as phone, Phone("replug") as replug, log.open("wb") as stream,
           phone.guest(command, directory, stream, replug) as vm):
         wait_uart(log, b"LAB AAU attach peer\n", timeout=45)
         rpc(vm, "device_add", **phone.device())
@@ -203,26 +204,49 @@ def run(qemu, image, directory):
         expect_screen(vm, directory, "dashboard", screens["home"])
         expect_night(session, True, subscribe=True)
         session.open_input()
-        session.start_video()
-        for i, (data, digest) in enumerate(frames):
-            if i:
-                test_touch(vm, session, 200 if i == 1 else 600, 400)
-            session.send_video(data)
-            expect_screen(vm, directory, f"projected frame {i}", digest)
-        swipe(vm, session)
-        test_focus(vm, directory, session, frames, screens)
-        test_audio(session)
-        # Pull the cable with the mic open and a video ACK still outstanding.
-        marker = b"LAB core video: keyframe"
-        count = log.read_bytes().count(marker)
-        session.send(VIDEO, 0, bytes(8) + frames[0][0])
-        wait_uart(log, marker, count=count + 1, interval=0.001)
-        rpc(vm, "device_del", id="peer")
-        wait_uart(log, b"LAB projection disconnect 1167\n")
+        if stalled:
+            for step in screens["steps"]:
+                tap(vm, *step["tap"])
+            expect_night(session, False)
+            session.start_video()
+            # Reach the driver's shorter streaming timeout before the phone stops reading.
+            keyframe, digest = frames[0]
+            for _ in range(0, 65536, len(keyframe)):
+                session.send_video(keyframe)
+            expect_screen(vm, directory, "projection before timeout", digest)
+            test_audio(session)
+            wait_uart(log, b"fixture phone backpressure\n")
+            if loss == "write timeout":
+                # Complete the driver's pending read while its microphone write is blocked.
+                wait_ticks(vm, 256)
+                session.send(CONTROL, 12, b"\x08\x01")
+                wait_uart(log, b"LAB projection write error 1460\n", timeout=30)
+            wait_uart(log, b"LAB projection disconnect 1460\n", timeout=30)
+        else:
+            session.start_video()
+            for i, (data, digest) in enumerate(frames):
+                if i:
+                    test_touch(vm, session, 200 if i == 1 else 600, 400)
+                session.send_video(data)
+                expect_screen(vm, directory, f"projected frame {i}", digest)
+            swipe(vm, session)
+            test_focus(vm, directory, session, frames, screens)
+            test_audio(session)
+            # Pull the cable with the mic open and a video ACK still outstanding.
+            marker = b"LAB core video: keyframe"
+            count = log.read_bytes().count(marker)
+            session.send(VIDEO, 0, bytes(8) + frames[0][0])
+            wait_uart(log, marker, count=count + 1, interval=0.001)
+            rpc(vm, "device_del", id="peer")
+            wait_uart(log, b"LAB projection disconnect 1167\n")
         wait_uart(log, b"LAB projection microphone closed\n")
-        expect_screen(vm, directory, "restored radio after unplug", screens["radio"])
+        expect_screen(vm, directory, "restored radio after disconnect", screens["radio"])
         tap(vm, 400, 300)
         expect_screen(vm, directory, "working radio control", screens["preset"])
+        if stalled:
+            # Keep the cable attached past the 4 s driver setup delay.
+            wait_ticks(vm, 4608)
+            rpc(vm, "device_del", id="peer")
 
         wait_uart(log, b"LAB AAU attach peer\n", count=2)
         rpc(vm, "device_add", **replug.device())
@@ -256,19 +280,20 @@ def run(qemu, image, directory):
         raise RuntimeError("The read-only USB image changed")
 
 
-def main(qemu, image):
+def main(qemu, image, loss):
     with tempfile.TemporaryDirectory(prefix="projection-", dir=ROOT / "build") as tmp:
         directory = Path(tmp)
         try:
-            run(qemu, image, directory)
+            run(qemu, image, directory, loss)
         except Exception:
             log = directory / "uart.log"
             if log.exists():
                 print(log.read_bytes()[-2000:].decode(errors="replace"), file=sys.stderr)
             raise
-    print("PASS: CE projection, touch, audio, microphone, unplug, reconnect, goodbye and USB storage")
+    print(f"PASS: CE projection, touch, audio, microphone, {loss}, reconnect, goodbye and USB storage")
 
 
 if __name__ == "__main__":
     install_exit_handlers()
-    main(*map(Path, sys.argv[1:]))
+    for event in ("unplug", "read timeout", "write timeout"):
+        main(Path(sys.argv[1]), Path(sys.argv[2]), event)

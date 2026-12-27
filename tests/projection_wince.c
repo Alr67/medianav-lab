@@ -14,7 +14,7 @@ static HANDLE mutex, port;
 static VideoDecoder *decoder;
 static unsigned short frame[AA_WIDTH * AA_HEIGHT];
 static enum View { OFF, NATIVE, WAITING, PROJECTED, RETRY } view;
-static DWORD waiting_since;
+static DWORD waiting_since, write_error;
 static int retried, pressed, night, failed;
 
 void core_lock(void) { WaitForSingleObject(mutex, INFINITE); }
@@ -39,12 +39,15 @@ int plat_usb_write(const uint8_t *data, size_t length)
     if (!port)
         return -1;
     BOOL sent = WriteFile(port, data, length, &written, NULL);
-    if (!sent && GetLastError() == ERROR_DEVICE_NOT_CONNECTED) {
-        /* A microphone packet or video ACK can see the unplug before ReadFile. */
+    if (!sent) {
+        /* A microphone packet or video ACK can detect the loss before ReadFile. */
+        write_error = GetLastError();
+        if (write_error != ERROR_DEVICE_NOT_CONNECTED && write_error != ERROR_TIMEOUT)
+            failed = 1;
         port = NULL;
         return -1;
     }
-    if (!sent || written != length) {
+    if (written != length) {
         failed = 1;
         return -1;
     }
@@ -179,7 +182,9 @@ static BOOL session(HANDLE device)
 {
     static BYTE input[EHCI_BULK_MAX];
     BOOL ok = FALSE;
+    DWORD error = 0;
     core_lock();
+    write_error = 0;
     port = device;
     aa_start();
     aa_night(night);
@@ -187,21 +192,28 @@ static BOOL session(HANDLE device)
     for (;;) {
         DWORD count = 0;
         if (!ReadFile(device, input, sizeof(input), &count, NULL)) {
-            DWORD error = GetLastError();
-            ok = error == ERROR_DEVICE_NOT_CONNECTED;
-            NKDbgPrintfW(L"LAB projection disconnect %lu\n", error);
+            error = GetLastError();
             break;
         }
         core_lock();
-        int result = aa_usb_data(input, count);
-        /* After an unplug AAU_Read reports the same error on the next read. */
-        int stop = failed || (result < 0 && port);
+        int result = port ? aa_usb_data(input, count) : 0;
+        error = write_error;
+        int stop = failed || result < 0;
         core_unlock();
+        if (error) {
+            NKDbgPrintfW(L"LAB projection write error %lu\n", error);
+            break;
+        }
         if (stop) {
             ok = result == AA_BYE;
             NKDbgPrintfW(L"LAB projection session %d\n", result);
             break;
         }
+    }
+    if (error) {
+        /* Stop a stalled microphone write before trying to take the core lock. */
+        ok = error == ERROR_DEVICE_NOT_CONNECTED || (error == ERROR_TIMEOUT && stop_accessory(device));
+        NKDbgPrintfW(L"LAB projection disconnect %lu\n", error);
     }
     core_lock();
     port = NULL;
@@ -211,7 +223,7 @@ static BOOL session(HANDLE device)
     plat_show(0);
     ok = ok && !failed && !aa_damaged && !aa_mended;
     core_unlock();
-    return ok;
+    return ok && (error != ERROR_TIMEOUT || wait_for_detach(device));
 }
 
 static void microphone(int event)

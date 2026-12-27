@@ -30,9 +30,11 @@ FRAME_MAX = 16384
 
 
 class Phone:
-    def __init__(self, name="phone"):
+    def __init__(self, name="phone", *, small_buffer=False):
         self.name = name
         self.socket, self._qemu = socket.socketpair()  # unnamed AF_UNIX stream pair
+        if small_buffer:
+            self._qemu.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         self.socket.setblocking(False)
         self._received = bytearray()
 
@@ -123,9 +125,7 @@ def check_bridge(command, directory):
     """The EHCI test guest, with this process doing the echo through the socket."""
     log = directory / "bridge.log"
     errors = []
-    with Phone() as phone, log.open("wb") as stream:
-        # A tiny send buffer forces partial writes of the large guest frames.
-        phone._qemu.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    with Phone(small_buffer=True) as phone, log.open("wb") as stream:
         device = "usb-lab-aoa,id=peer,bus=usb-bus.0,port=1,negotiate=on,chardev=phone"
 
         def echo():

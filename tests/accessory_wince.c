@@ -30,6 +30,27 @@ static BOOL connect_phone(HANDLE dev)
     return request(dev, IOCTL_AAU_CONNECT, &timeout, EHCI_OK);
 }
 
+BOOL stop_accessory(HANDLE dev)
+{
+    return request(dev, IOCTL_AAU_STOP, NULL, EHCI_OK);
+}
+
+BOOL wait_for_detach(HANDLE dev)
+{
+    /* The fixture uses the first EHCI port. Give the host time to remove a silent peer. */
+    DWORD address = AAU_PORTSC(0);
+    for (unsigned i = 0; i < 100; ++i) {
+        DWORD status = 0, count = 0;
+        if (!DeviceIoControl(dev, IOCTL_AAU_PEEK, &address, sizeof(address),
+                             &status, sizeof(status), &count, NULL) || count != sizeof(status))
+            return FALSE;
+        if (!(status & 1))
+            return TRUE;
+        Sleep(100);
+    }
+    return FALSE;
+}
+
 BOOL check_stick(void)
 {
     static const char expected[] = "LAB-USB\n";
@@ -63,7 +84,7 @@ static BOOL test_driver(AccessorySession session)
     if (dev != INVALID_HANDLE_VALUE) {
         if (request(dev, IOCTL_AAU_START, NULL, EHCI_OK)) {
             ok = connect_phone(dev) && session(dev);
-            ok = request(dev, IOCTL_AAU_STOP, NULL, EHCI_OK) && ok;
+            ok = stop_accessory(dev) && ok;
         }
         ok = CloseHandle(dev) && ok;
     }
