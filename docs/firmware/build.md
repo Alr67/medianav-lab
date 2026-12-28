@@ -179,7 +179,7 @@ From the lab root with the same private fixture, run
 make test-preferences IMAGE="$IMAGE" SIM="$SIM"
 ```
 
-In the lab build, `qemu-preferences.lab` enables saving the theme, clock format, local minute offset and phone gain including mute. **Réglages → Horloge** changes display time only. The system clock used for certificate checks stays untouched. The public overlay keeps these choices for the session.
+In the lab build, `qemu-preferences.lab` enables saving the theme, clock format, local minute offset and phone gain including mute. **Réglages → Apparence** controls the day and night themes. **Réglages → Horloge** changes display time only. The system clock used for certificate checks stays untouched. The public overlay keeps these choices for the session.
 
 ![Clock settings in QEMU with a 61-minute local offset and 12-hour display](clock.png)
 
@@ -191,13 +191,26 @@ The [host storage test](../../firmware/tests/preferences_wince.c) runs with `mak
 
 ## Check the climate banner and steering keys
 
+On the dashboard, tap the **Véhicule** strip on **Accueil**. Raw manager codes remain available under **Réglages → Système**.
+
+| View | What to check |
+| --- | --- |
+| **Aperçu** | The car illustration follows the lights. Contact indicates ignition status. The outside sensor is independent of the climate setpoint. An enabled parking flag says nothing about distance to obstacles. |
+| **Trajet** | Distance, running time, average speed, average consumption, total used and distance without consumption. |
+| **Éco-conduite** | The overall score and its three components. The vehicle's DRIVE configuration affects updates. Values can survive a restart. |
+| **Capteurs** | Last reported speed, two tilt angles and remote start timing when supplied. The axes and program code meanings are unconfirmed. This page sends no commands. |
+
+Missing values show as `--` or **Indisponible**. A zero parking flag is ambiguous and shows as **Non signalé**. The [shared data](../micom.md#values-that-mean-no-data) has no timestamps. Speed can freeze or drop to zero. The dashboard neither treats this as proof of parking nor uses it to change Android Auto restrictions.
+
+MicomManager owns the centre of the banner and draws the climate setting. On the dashboard, AppMain detects the visible 9.1.3 manager window at (108, 16) with a size of 582 × 63 pixels. It replaces the usual header controls with the clock and outside temperature beside that window. Other notices using this same rectangle receive the same treatment. AppMain does not read a cabin setpoint from the outside sensor, change the climate settings or move the manager window. During projection the original banner remains above the phone image. Reverse takes priority.
+
 The climate and camera scenarios need the private 9.1.3 theme under `$SIM/../root/upgrade/Storage Card/System/Img/M0`. The [test fixture](../../firmware/tests/climate.py) copies the `adas`, `rvc` and `eco/HAVC` subdirectories to the disposable disk. Keep the original spelling of `HAVC`.
 
 ```sh
 make test-climate IMAGE="$IMAGE" SIM="$SIM"
 ```
 
-The [climate test](../../firmware/tests/climate.py) boots two fresh guests. With AIR enabled, the original manager shows a temporary banner when the simulated setpoint changes from 21.5 to 22 °C. Inactive display requests, invalid setpoints and a second boot without AIR leave it hidden. The test checks the changed screen region and its return to the dashboard. It also checks the voice and phone key events delivered to AppMain. The [Android Auto test](audio.md#android-auto) checks what the phone receives.
+The [climate test](../../firmware/tests/climate.py) boots two fresh guests. It checks that pressing the **Véhicule** strip highlights it, that sliding onto **Radio** cancels the gesture and that a tap opens the overview. It switches the lights, verifies tilt updates on **Capteurs** and checks that the banner cancels a pending press on **Veille** and blocks new taps there. Keep the manager artwork in `build/firmware/vehicle-climate.ppm` local. With AIR enabled, the original manager shows a temporary banner when the simulated setpoint changes from 21.5 to 22 °C. Inactive display requests, invalid setpoints and a second boot without AIR leave it hidden. The test checks the changed screen region and its return to the dashboard. It also checks the voice and phone key events delivered to AppMain. The [Android Auto test](audio.md#android-auto) checks what the phone receives.
 
 ## Test the reverse camera
 

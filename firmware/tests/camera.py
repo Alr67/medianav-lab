@@ -130,10 +130,14 @@ def exercise(vm, directory, peer, phone, context):
 
     check_parking(vm, directory, peer)
     restored("dashboard restored after parking", radio)
+    button(vm, (100, 430))  # Keep Home pressed across reverse entry and exit.
+    wait_ticks(vm, 272)
     reverse(True)
     until("dashboard, no signal", warning)
     reverse(False)
-    restored("dashboard restored after no signal", radio)
+    release(vm)
+    wait_ticks(vm, 350)
+    restored("native press cancelled after reverse", radio)
 
     rpc(vm, "device_add", **phone.device())
     wait_uart(log, b"LAB projection session start", timeout=60, vm=vm)

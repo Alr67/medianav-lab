@@ -304,8 +304,8 @@ FIRMWARE ?= ../medianav-firmware
 FIRMWARE_MAKE = $(MAKE) -C "$(FIRMWARE)" -f Makefile -f "$(CURDIR)/firmware/checks.mk"
 unexport MEDIANAV_UNIT_PEM
 
-.PHONY: test-firmware test-private-overlay firmware-fixture test-firmware-appmain test-bluetooth
-test-firmware test-private-overlay firmware-fixture:
+.PHONY: test-firmware test-private-overlay firmware-fixture screens test-firmware-appmain test-bluetooth
+test-firmware test-private-overlay firmware-fixture screens:
 	$(FIRMWARE_MAKE) $@
 
 firmware-fixture: check-guest-inputs

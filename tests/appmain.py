@@ -83,7 +83,13 @@ def stage(sim, directory):
     return emmc.from_folders(directory, directory / "backup"), context
 
 
-def exercise(vm, directory, peer, phone, context):
+PANEL_DIGESTS = {
+    "temperature": "4d1fc54b4caff22e638aac807743c12bbaf1d1b961c953f2dc0eed52df929024",
+    "unavailable": "6ed1d5b5d42e6fbb5dfcef46179f99040da90e9e85c23f89eb3e2e25f8ffdf54",
+}
+
+
+def exercise(vm, directory, peer, phone, context, *, panels=PANEL_DIGESTS):
     log = directory / "uart.log"
     if not peer.boot.wait(45):
         raise TimeoutError("Missing manager startup request")
@@ -107,11 +113,11 @@ def exercise(vm, directory, peer, phone, context):
 
     row = 800 * 3
 
-    def check_panel(label, expected):
+    def check_panel(label):
         # Only the notification strip, from the verified 800 x 480 CE rendering.
         panel = record(label).split(b"\n", 3)[3][324 * row:383 * row]
-        if sha256(panel).hexdigest() != expected:
-            raise RuntimeError(f"Unexpected MICOM panel for {label}")
+        if sha256(panel).hexdigest() != panels[label]:
+            raise RuntimeError(f"Unexpected MICOM panel for {label}: {sha256(panel).hexdigest()}")
 
     peer.notify(2, 4, b"\x01")
     wait_uart(log, b"LAB AppMain 0x8064 w=00820300 l=00000001", vm=vm)
@@ -125,10 +131,10 @@ def exercise(vm, directory, peer, phone, context):
         raise RuntimeError("Lights did not change the dashboard theme")
     peer.notify(0x12, 0x81, bytes((0, 0, 62)))
     wait_uart(log, b"LAB AppMain 0x8064 w=00C90300 l=00001601", vm=vm)
-    check_panel("temperature", "4d1fc54b4caff22e638aac807743c12bbaf1d1b961c953f2dc0eed52df929024")
+    check_panel("temperature")
     peer.notify(0x12, 0x81, bytes((0, 0, 255)))
     wait_uart(log, b"LAB AppMain 0x8064 w=00C90300 l=0001A201", vm=vm)
-    check_panel("unavailable", "6ed1d5b5d42e6fbb5dfcef46179f99040da90e9e85c23f89eb3e2e25f8ffdf54")
+    check_panel("unavailable")
 
     frame, digest = pictures(directory)[0]
     rpc(vm, "device_add", **phone.device())

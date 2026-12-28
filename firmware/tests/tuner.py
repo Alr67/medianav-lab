@@ -184,7 +184,11 @@ def check_controls(vm, directory, peer, phone, context):
     print("PASS: manager sources, volume, FM steps and late tuner completion")
 
 
-boot = appmain.exercise
+# Firmware shows a vehicle shortcut here, while the lab demo keeps raw MICOM events.
+boot = partial(appmain.exercise, panels={
+    "temperature": "7c3a3b4060267847c4e95f70a72738bcd741686b6515f1800bc7bd315997dde3",
+    "unavailable": "1d386a3af7883b9fffd595cb9182122daa0ec8667f3f739cb731fa3bb37d73b9",
+})
 make_disk = appmain.emmc.from_folders
 
 
@@ -304,13 +308,13 @@ def features(vm, directory, peer, phone, context):
     trip = (63 << 48) | (12345 << 31) | (777 << 16) | (482 << 4)
     act((0x12, 0x82, trip.to_bytes(8, "big")), b"trip distance=12345 avg=63 total=777 speed=482")
     record("trip")
-    act((676, 112))
+    act((550, 112))
     # Supply scores before the simulated trip starts. Waiting until after
     # movement would include the initial zeros in the manager's average.
     peer.notify(0x12, 0x83, bytes([160, 140, 120, 5]))
     act((0x12, 0x80, (5000).to_bytes(2, "big")), b"score=75")
     record("eco")
-    act((676, 112))
+    act((400, 112))
     act((0x12, 0x82, bytes.fromhex("7fff00007ffffff0")), b"trip distance=-1 avg=-1 total=-1 speed=-1")
     act((306, 424))
     key(0, b"00700300 l=00000000")

@@ -1,74 +1,68 @@
 # Media Nav Lab
 
-Try changes to a Renault or Dacia Media Nav Evolution interface on a PC. Designers can share a single offline web page. Developers can run the same dashboard as a Windows CE MIPS program, or boot an actual CE image in a custom QEMU machine.
+Test a Renault or Dacia Media Nav Evolution dashboard on a Linux PC. Run the controls and radio logic directly on the host, or boot Windows CE in QEMU to exercise the original services with a simulated vehicle and phone.
 
-## Try the dashboard
+**[Try the current dashboard](https://medianav-clio.ultimex.chatgpt.site)** · [Firmware source](https://github.com/guilhem/medianav-firmware) · [QEMU setup](docs/emulation.md) · [Original offline demo](#try-the-dashboard)
 
-On Linux, use Make, Python 3.10+, Clang with the WebAssembly target and LLD (`wasm-ld`).
+## Run your first check
+
+On x86-64 Linux, install Git, GNU Make, a C11 compiler and Python 3.10 or later. These checks need no firmware image, Windows CE toolchain or head unit.
 
 ```sh
-make web
+git clone https://github.com/guilhem/medianav-lab.git
+cd medianav-lab
+make test
 ```
 
-Open `build/web/index.html` from your file manager. You can copy that one file to another computer. Choose **Voir la radio → Rivage FM 103,2** to see the simulated RDS name and programme text. Select **FM 94,7** to see a station without RDS. Switch to **Affichage → Jour** and go back to **Radio** to check the selected station.
+Look for `PASS` after the video color conversion check and `OK` in the Python test report. The suite also checks the lab dashboard, FM metadata and the Windows CE image reader. Install `sfdisk` and mtools to include the temporary disk tests.
 
-Choose **Accueil → Position GPS** for a fixed example near the Eiffel Tower. **Retour** returns home. Use **Quitter** and **Relancer la démo** to start over.
+## Test the firmware dashboard
 
-Touch, mouse and keyboard work offline. The French demo simulates playback, stations, GPS and volume. It produces no sound and never requests your location.
+To test the replacement 9.1.3 dashboard, clone [Media Nav Firmware](https://github.com/guilhem/medianav-firmware) beside the lab. Run these commands from the lab checkout.
 
-![The offline dashboard with radio and GPS shortcuts, volume buttons and four navigation tabs](docs/demo.png)
+```sh
+git clone https://github.com/guilhem/medianav-firmware.git ../medianav-firmware
+make test-firmware
+```
 
-*The lab's 800 × 480 web interface. The original LG home screen requires separate software.*
+A successful run ends with the video color conversion `PASS` line. The suite covers touch controls, preferences, vehicle and trip data, radio and USB audio. For an existing checkout, use `make test-firmware FIRMWARE=/path/to/medianav-firmware`.
 
-## Run Windows CE
+To [preview the screens](docs/firmware/README.md#preview-every-screen-without-a-rom), run `make screens` in the lab. Open `build/firmware/screens/home-day.ppm` and `home-night.ppm` to compare the themes. The images use about 100 MB.
 
-The [emulator guide](docs/emulation.md) covers the Linux build and required inputs. With the custom QEMU binary and a compatible local `NK.bin`, these commands inspect the image and start its own Explorer desktop.
+![The radio screen in QEMU shows a simulated RIVAGE station at 103.2 MHz and the RDS indicator](docs/firmware/radio.png)
+
+*The QEMU tuner scenario supplies the station name and RadioText. See the [audio tests](docs/firmware/audio.md) to reproduce it.*
+
+## Boot Windows CE in QEMU
+
+[Build the lab’s QEMU with SDL2](docs/emulation.md#build-the-emulator) and place a trusted, compatible kernel you have permission to use at `private/NK.bin`. From the lab checkout, inspect the image and boot to the Windows CE desktop.
 
 ```sh
 python3 rom/run.py inspect private/NK.bin
 python3 rom/run.py boot private/NK.bin --desktop --display
 ```
 
-Double-click **My Device** to open the file browser. A read-only USB image can appear as **MD**. With a trusted backup, you can [open the four Storage Card folders](docs/emulation.md#boot-from-unpacked-storage) on a disposable disk. With the [MIPS build](docs/development.md#build-the-windows-ce-app), you can run the dashboard from a temporary eMMC. To launch videos from **Médias** and return to the same screen when playback ends, follow the [USB playback guide](docs/development.md#launch-the-player-from-the-dashboard). The [optional GPS build](docs/development.md#read-a-simulated-gps-in-windows-ce) reads a new position every second through the guest's serial driver.
+When the desktop appears, open **My Device** to browse the guest. To launch the dashboard through the original manager, follow the [firmware test guide](docs/firmware/build.md#boot-in-qemu) for the additional private files and `make test-firmware-appmain`.
 
-The tested kernel comes from an EvoTech build for the 9.1.3 family. QEMU starts at the kernel entry point. The [media tests](docs/development.md#play-video-through-windows-ce) play synthetic clips through SnurkPlayer and measure stereo audio from the guest. The bootloader, factory application storage, vehicle electronics and physical speakers remain outside the verified path. This project has no installer for a car. Keep firmware, disk images and logs private.
-
-## Try phone projection
-
-The [wired projection demo](docs/projection.md) pairs a simulated phone with the [RT Android Auto receiver](https://github.com/guilhem/rt-androidauto-wince) inside Windows CE. With the optional dependencies installed, run `make demo-projection IMAGE=private/NK.bin`.
-
-1. Choose **Voir le poste → Radio → Rivage FM 103,2**. The top bar shows **Connecté** on every tab. Tap **Reprendre** to return to the phone.
-2. Choose **Terminer la session**. The radio keeps the selected preset. Tap **Relancer** in the top bar to start a new session without unplugging the phone.
-3. Try **Simuler la coupure** to test automatic reconnection. Look for **De retour !**. To finish, choose **Voir le poste → Quitter**.
-
-![Windows CE showing a connected phone with Reprendre, radio, navigation and volume controls](docs/projection-dashboard.png)
-
-The phone sends the lab's own test screens and tone. This exercises the virtual USB cable, video decoder, touch and audio. It does not run Google apps or connect to a real phone.
-
-## Test the Media Nav firmware
-
-The lab documents and tests the replacement dashboard from [MediaNav Firmware](https://github.com/guilhem/medianav-firmware). With that repository cloned beside this one, run its host checks with GNU Make and a C11 compiler.
-
-```sh
-make test-firmware
-```
-
-The [firmware guide](docs/firmware/README.md) covers the overlay build, the QEMU tests with a private fixture and Bluetooth. It is for emulator use.
+Use disposable guest disks and keep images, credentials and logs private. Emulator tests leave physical hardware and real-phone compatibility unverified.
 
 ## Contribute
 
-| Goal | Start here | Check |
-| --- | --- | --- |
-| Change controls or layout | [Shared C interface](app/lab.h) and [renderer](app/lab.c) | `make test` with a C11 compiler and Python 3.10+ |
-| Read FM and RDS metadata | [Radio module and CE adapter](docs/radio.md) | `make test` for portable decoding, then `make test-radio IMAGE=private/NK.bin` with synthetic shared memory in CE |
-| Check keyboard and touch in a browser | [Web adapter](platform/web) | [Playwright smoke test](docs/development.md#check-the-web-build) |
-| Check the MIPS executable without firmware | [Windows CE adapter](platform/wince/main.c) | [PocketHLE comparison](docs/development.md#compare-the-mips-and-web-builds) |
-| Model a peripheral | [Machine and device map](docs/emulation.md#what-the-machine-models) | `make test-rom` with the custom QEMU build |
-| Check GPS data and signal loss | [minmea and serial setup](docs/development.md#read-a-simulated-gps-in-windows-ce) | `make test-nmea` without firmware, then `make test-gps test-gps-ui IMAGE=private/NK.bin` in CE |
-| Check playback and USB removal | [SnurkPlayer tests](docs/development.md#play-video-through-windows-ce) | `make test-media` with the lab toolchains, an external player and a kernel |
-| Test USB without a ROM | [RT driver setup](docs/projection.md#build-the-demo) | [`make test-ehci`](docs/development.md#exercise-usb-on-mips-without-a-rom) runs the USB host against a simulated accessory in QEMU |
-| Check USB recovery in CE | [Stream driver test](docs/development.md#return-the-usb-port-to-windows-ce) | `make test-aausb IMAGE=private/NK.bin` checks that CE reads a new stick after disconnect |
-| Test wired projection in CE | [Phone simulator and setup](docs/projection.md) | `make test-projection test-projection-demo IMAGE=private/NK.bin` checks video, touch, audio, microphone and reconnect |
-| Explore other integrations | [Existing projects and next experiments](docs/projects.md) | See which checks need the original LG applications, a phone or vehicle hardware |
+| What you want to test | Start here |
+| --- | --- |
+| Controls and layout | Edit the [lab prototype](app/lab.c) and run [`make test`](docs/development.md#start-with-the-shared-interface), or edit the [firmware dashboard](https://github.com/guilhem/medianav-firmware/tree/main/app) and run [`make test-firmware`](#test-the-firmware-dashboard). |
+| QEMU without firmware, or with a storage backup | [Board model](docs/emulation.md#what-the-machine-models) and [storage setup](docs/emulation.md#boot-from-unpacked-storage) |
+| Dashboard controls and original services | [Settings across reboots](docs/firmware/build.md#restore-dashboard-settings), [climate and steering controls](docs/firmware/build.md#check-the-climate-banner-and-steering-keys), [camera](docs/firmware/build.md#test-the-reverse-camera) and [Bluetooth](docs/firmware/build.md#test-the-original-bluetooth-service) |
+| Wired projection and reconnects with a simulated phone | [Projection guide](docs/projection.md) |
+| Windows CE app builds, simulated GPS, and USB video playback | [Development guide](docs/development.md#build-the-windows-ce-app) |
+| FM station names and RadioText from the Windows CE manager | [Radio guide](docs/radio.md) |
+| The startup sequence and data from the vehicle | [Manager startup](docs/appmain.md) and [vehicle signals](docs/micom.md) |
+| Related projects and the tests they support | [Project notes](docs/projects.md) |
 
-The lab's source code is [MIT licensed](LICENSE). The [Noto Sans masks](third_party/font/SOURCE.md) have their [own license](third_party/font/LICENSE). QEMU and all external projects retain their upstream licenses. No firmware is distributed here.
+## Try the dashboard
+
+The [online demo](https://medianav-clio.ultimex.chatgpt.site) runs the current dashboard with simulated data. The lab also preserves the original offline prototype.
+
+To build the prototype, install GNU Make, Python 3.10 or later, Clang with WebAssembly support and LLD. Run `make web` and open `build/web/index.html`. Select **Voir la radio → Rivage FM 103,2** to see the station name and simulated program text. Switch to **FM 94,7** to see how the display handles missing RDS data. The page is self-contained and silent. The [browser checks](docs/development.md#check-the-web-build) cover keyboard and touch.
+
+The lab uses the [MIT license](LICENSE) unless a file states otherwise. See the [font notice](third_party/font/SOURCE.md) and [font license](third_party/font/LICENSE) for the bundled glyphs. QEMU and external components retain their upstream licenses. The lab distributes no firmware images.

@@ -8,7 +8,7 @@ import tempfile
 from unittest.mock import patch
 
 import appmain
-from boot import capture, wait_ticks, wait_uart
+from boot import button, capture, release, tap, wait_ticks, wait_uart
 from tuner import TunerPeer, audio_disk
 
 
@@ -35,12 +35,12 @@ class ClimatePeer(TunerPeer):
         self.notify(0x12, 0x84, bytes((0x20, value, 0, 0x31, display << 6, 0, 5, 0x80)))
 
 
-def banner(vm, directory, left=430):
+def banner(vm, directory, left=430, right=690):
     magic, size, maximum, pixels = capture(vm, directory).split(b"\n", 3)
     if (magic, size, maximum, len(pixels)) != (b"P6", b"800 480", b"255", 800 * 480 * 3):
         raise RuntimeError("Unexpected guest display format")
     # Keep the dashboard's clock outside baseline comparisons.
-    return b"".join(pixels[(800 * y + left) * 3:(800 * y + 690) * 3] for y in range(16, 79))
+    return b"".join(pixels[(800 * y + left) * 3:(800 * y + right) * 3] for y in range(16, 79))
 
 
 def check_keys(vm, log, peer):
@@ -65,6 +65,45 @@ def check_keys(vm, log, peer):
     print("PASS: AppMain voice 10/11 and generic telephone 0. CAN telephone stays internal.", flush=True)
 
 
+def check_vehicle(vm, directory, peer):
+    def record(label):
+        wait_ticks(vm, 400)
+        screen = capture(vm, directory)
+        (appmain.BUILD / f"vehicle-{label}.ppm").write_bytes(screen)
+        return screen.split(b"\n", 3)[-1][148 * 2400:380 * 2400]
+
+    peer.notify(2, 4, b"\x01")
+    peer.notify(0x12, 0x81, bytes((0, 0, 58)))  # 18 °C outside.
+    peer.notify(0x12, 0x8b, bytes((0, 0x88, 0, 0, 0, 0, 0, 0)))
+    home = record("home")
+    button(vm, (400, 352))
+    held = record("held")
+    row = 800 * 3
+    if held == home or held[:160 * row] != home[:160 * row]:
+        raise RuntimeError("The vehicle shortcut must highlight without changing page on press")
+    button(vm, (305, 430))  # Slide to Radio, then release.
+    wait_ticks(vm, 250)
+    release(vm)
+    if record("cancelled") != home:
+        raise RuntimeError("A slide triggered a page change")
+    print("PASS: touch feedback, slide cancellation and no activation on press", flush=True)
+    tap(vm, 400, 352)
+    day = record("day")
+    peer.notify(2, 0x33, b"\x01")
+    night = record("night")
+    if day == home or day == night:
+        raise RuntimeError("Vehicle shortcut or automatic night switch failed")
+    tap(vm, 700, 112)
+    sensors = record("before")
+    peer.notify(0x12, 0x88, bytes((64 << 1, 57 << 1, 0, 0, 0)))
+    if record("tilt") == sensors:
+        raise RuntimeError("Tilt angles did not refresh on the sensor page")
+    tap(vm, 252, 112)
+    if record("overview") != night:
+        raise RuntimeError("Sensor page did not return to vehicle overview")
+    print("PASS: vehicle shortcut, lights, live tilt and return to overview", flush=True)
+
+
 def exercise(air, vm, directory, peer, _phone, _context):
     log = directory / "uart.log"
     if not peer.boot.wait(45):
@@ -74,7 +113,10 @@ def exercise(air, vm, directory, peer, _phone, _context):
     # The lab marker enables the dashboard's window-ready notification.
     wait_uart(log, b"LAB AppMain request w=00B71500 value=0 status=1", vm=vm)
     wait_ticks(vm, 768)
+    if air:
+        check_vehicle(vm, directory, peer)
     baseline = banner(vm, directory)
+    side = banner(vm, directory, 0, 108)
 
     def temperature(value, display=2):
         peer.temperature(value, display)
@@ -85,10 +127,19 @@ def exercise(air, vm, directory, peer, _phone, _context):
             temperature(value, display)
             if banner(vm, directory) != baseline:
                 raise RuntimeError(f"Unexpected HVAC overlay for {label}")
+        button(vm, (734, 42))  # Keep standby pressed while the overlay appears.
+        wait_ticks(vm, 205)
         temperature(43)
+        release(vm)
+        wait_ticks(vm, 140)
         if banner(vm, directory) == baseline:
             raise RuntimeError("Missing HVAC overlay for the 21.5 °C setpoint")
+        wait_uart(log, b"LAB AppMain banner=1", vm=vm, timeout=5)
         first = banner(vm, directory, 108)
+        (appmain.BUILD / "vehicle-climate.ppm").write_bytes(capture(vm, directory))
+        if banner(vm, directory, 0, 108) == side:
+            raise RuntimeError("Dashboard did not reserve the manager banner")
+        tap(vm, 734, 42)  # The covered standby control must not react.
         temperature(44)
         if banner(vm, directory) == baseline or banner(vm, directory, 108) == first:
             raise RuntimeError("HVAC overlay did not update for the 22 °C setpoint")
@@ -96,8 +147,9 @@ def exercise(air, vm, directory, peer, _phone, _context):
         if banner(vm, directory) == baseline:
             raise RuntimeError("HVAC overlay disappeared before the timeout")
         wait_ticks(vm, 2304)
-        if banner(vm, directory) != baseline:
-            raise RuntimeError("HVAC overlay did not clear after the timeout")
+        wait_uart(log, b"LAB AppMain banner=0", vm=vm, timeout=5)
+        if banner(vm, directory) != baseline or banner(vm, directory, 0, 108) != side:
+            raise RuntimeError("The complete dashboard header did not return after HVAC timeout")
         print("PASS: HVAC overlay updates for valid setpoints, rejects invalid inputs and times out.", flush=True)
         check_keys(vm, log, peer)
     else:

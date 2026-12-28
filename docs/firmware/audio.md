@@ -7,7 +7,7 @@ The controls below are exercised with the lab's separate test `AppMain`. The [tu
 ## Radio and settings
 
 - **Radio FM** opens the radio. **FM**, **AM**, **AUX** and **USB** select the input. **BT** appears when Blue reports a connected remote player. After projection ends, the dashboard returns to Radio and requests FM if the manager reports no active source. Existing AUX or USB selections survive this return.
-- **−** and **+** step through 87.50–108.00 MHz in 50 kHz increments. **<<** and **>>** seek a station. The manager handles AM stepping and seeking across its two ranges.
+- **−** and **+** step through 87.50–108.00 MHz in 50 kHz increments. The double arrows seek a station. The manager handles AM stepping and seeking across its two ranges.
 - **Mémoires** shows 12 presets per band. Tap **Mémoriser**, then a slot to store the current station. Tap a saved slot to recall it.
 - **Liste** shows up to 36 scan results. Tap **Actualiser** to scan or **Arrêter** to cancel. FM names and RadioText come from manager updates.
 - **Volume du poste** adjusts the manager level from 0 to 31. **Couper** writes zero. **Rétablir** recalls the last nonzero level. MicomManager handles physical volume, mute and power keys.
@@ -42,7 +42,7 @@ A screen blanked by touch leaves the sound on. A speech STOP can arrive before C
 
 ## Native Bluetooth
 
-Open **Réglages → Système → Bluetooth**. **Service détecté** means both service mappings exist. **Sans réponse** means the module has not confirmed readiness. Use **Actualiser** to retry. Unknown profile states and an unavailable paired count are distinct from a disconnected profile and a count of zero.
+Open **Réglages → Bluetooth**. A shortcut also appears under **Système**. **Service détecté** means both service mappings exist. **Sans réponse** means the module has not confirmed readiness. Use **Actualiser** to retry. Unknown profile states and an unavailable paired count are distinct from a disconnected profile and a count of zero.
 
 With the [peer build](build.md#test-the-original-bluetooth-service), wait for **Prêt** and a device count, then tap **Associer**. The disposable phone supplies the lab PIN. The dashboard requests that Blue stop advertising after the paired count increases, on **Annuler**, or after two minutes. **Mains libres → Connecté** comes from a successful profile result. An associated device alone does not establish a hands-free session.
 
@@ -50,11 +50,11 @@ With the [peer build](build.md#test-the-original-bluetooth-service), wait for **
 
 ### Play music and answer calls
 
-Choose **Radio → BT**. After MicomManager confirms source 5, the dashboard requests playback from Blue. Use **Précédent**, **Lecture / pause** and **Suivant**. Blue decides which play or pause key to send. The track buttons also work from the steering controls while this source is selected.
+Choose **Radio → BT**. If the remote player is connected and the Android Auto media page is showing, **Médias → Audio Bluetooth** also selects it. After MicomManager confirms source 5, the dashboard requests playback from Blue. Use **Précédent**, **Lire / pause** and **Suivant**. Blue decides which play or pause key to send. The track buttons also work from the steering controls while this source is selected. The volume panel on the right adjusts the head unit. With a USB stick attached, **Musique USB** switches back to it.
 
 ![Bluetooth media controls in the emulator](bluetooth-media.png)
 
-An incoming call opens **Répondre** and **Refuser**. The camera retains priority. When Blue reports an active call with audio on the car, the dashboard requests the hands-free path from MicomManager. **Raccrocher** ends the call. If Android Auto is projected, the projection returns after answering. Manual audio transfer to the handset is unavailable because the service sometimes reopened the voice channel immediately.
+An incoming call opens **Répondre** and **Refuser**. Use **Appel** to return to the call after browsing another tab. The camera retains priority. When Blue reports an active call with audio on the car, the dashboard requests the hands-free path from MicomManager. **Raccrocher** ends the call. If Android Auto is projected, the projection returns after answering. Manual audio transfer to the handset is unavailable because the service sometimes reopened the voice channel immediately.
 
 ![Incoming call in the emulator](bluetooth-call.png)
 ![Active call with audio on the car](bluetooth-active.png)
@@ -75,7 +75,7 @@ In the lab test build, the [CE adapter](https://github.com/guilhem/medianav-firm
 
 ## USB music
 
-Connect a simulated stick. Under **Médias**, use **Titres** to select a track or **Lecture** to start. The player lists MP3, WAV and WMA files at the root of `\MD` first, then groups tracks by folder. For example, `Album\E-Rose.wav` appears as **E-Rose (Album)**. The player waits for the manager to confirm the USB input before playback. If the mount appears before its files, the player retries an empty directory once after two seconds. Use **Actualiser** to rescan a stopped player if files appear later.
+Connect a simulated stick. Under **Médias**, use **Titres** to select a numbered track or **Lecture** to start. The progress bar shows elapsed time when a duration is available. If the separate video player is installed, **Vidéo** opens its AVI and MKV launcher. The player lists MP3, WAV and WMA files at the root of `\MD` first, then groups tracks by folder. For example, `Album\E-Rose.wav` appears as **E-Rose (Album)**. The player waits for the manager to confirm the USB input before playback. If the mount appears before its files, the player retries an empty directory once after two seconds. Use **Actualiser** to rescan a stopped player if files appear later.
 
 The scan skips names starting with a dot and hidden or system folders. It sorts names alphabetically, ignoring ASCII case. If a folder is unreadable, **Liste partielle** appears and the other tracks remain available. The same label appears when the scan reaches a limit of 128 tracks, 128 directories including the root, 8,192 entries examined or 259 characters per full CE path. A long label may hide part of the folder name.
 

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import appmain
 from aoa_peer import Phone
-from boot import capture, tap, wait_ticks, wait_uart
+from boot import button, capture, release, tap, wait_ticks, wait_uart
 
 
 def pair(vm, log, directory):
@@ -101,7 +101,7 @@ def profiles(vm, log, directory, control):
         return expect(marker, start)
 
     def key(x, code):
-        pressed = action(x, 292, f"CTLAB avrcp_key op={code} released=0".encode())
+        pressed = action(x, 333, f"CTLAB avrcp_key op={code} released=0".encode())
         expect(f"CTLAB avrcp_key op={code} released=1".encode(), pressed)
         return pressed
 
@@ -113,10 +113,10 @@ def profiles(vm, log, directory, control):
     expect(b"LAB Bluetooth command=01070502 value=0 posted=1", selected)
     music()
     (appmain.BUILD / "feature-bluetooth-media.ppm").write_bytes(capture(vm, directory))
-    expect(b"CTLAB a2dp_suspended", key(400, "46"))
-    key(670, "4b")
-    key(130, "4c")
-    expect(b"CTLAB a2dp_streaming", key(400, "44"))
+    expect(b"CTLAB a2dp_suspended", key(262, "46"))
+    key(416, "4b")
+    key(108, "4c")
+    expect(b"CTLAB a2dp_streaming", key(262, "44"))
     wait_ticks(vm, 900)
     print("PASS: Bluetooth source, AVRCP pause, next, previous and resume", flush=True)
 
@@ -126,9 +126,30 @@ def profiles(vm, log, directory, control):
         expect(b"LAB Bluetooth call=1 ", start)
         wait_ticks(vm, 350)
 
+    # The same spot controls playback before the call and Answer afterwards.
+    start = log.stat().st_size
+    button(vm, (217, 322))
+    wait_ticks(vm, 280)
     ring()
-    (appmain.BUILD / "feature-bluetooth-call.ppm").write_bytes(capture(vm, directory))
-    answered = action(217, 292, b"CTLAB call_active by=guest")
+    release(vm)
+    wait_ticks(vm, 320)
+    events = log.read_bytes()[start:]
+    if b"CTLAB avrcp_key " in events or b"CTLAB call_active " in events:
+        raise RuntimeError("The interrupted touch controlled playback or answered the call")
+    print("PASS: incoming call cancelled held playback control", flush=True)
+    incoming = capture(vm, directory)
+    (appmain.BUILD / "feature-bluetooth-call.ppm").write_bytes(incoming)
+    start = log.stat().st_size
+    button(vm, (217, 292))
+    wait_ticks(vm, 280)
+    held = capture(vm, directory)
+    buttons = slice(249 * 2400, 359 * 2400)
+    if incoming.split(b"\n", 3)[3][buttons] == held.split(b"\n", 3)[3][buttons]:
+        raise RuntimeError("Answer did not highlight while held")
+    if b"CTLAB call_active " in log.read_bytes()[start:]:
+        raise RuntimeError("Answered before release")
+    release(vm)
+    answered = expect(b"CTLAB call_active by=guest", start)
     expect(b"CTLAB sco_connected", answered)
     expect(b"LAB Bluetooth call=3 audio=1", answered)
     expect(b"LAB AppMain request w=00671504 value=1 status=1", answered)
@@ -163,8 +184,8 @@ def profiles(vm, log, directory, control):
         music()
         if b"CTLAB phone matched" in log.read_bytes()[start:]:
             raise RuntimeError("The phone paired again after link loss")
-        expect(b"CTLAB a2dp_suspended", key(400, "46"))
-        expect(b"CTLAB a2dp_streaming", key(400, "44"))
+        expect(b"CTLAB a2dp_suspended", key(262, "46"))
+        expect(b"CTLAB a2dp_streaming", key(262, "44"))
     print("PASS: HFP, A2DP and AVRCP reconnect twice, including after a page timeout", flush=True)
 
 
@@ -207,7 +228,9 @@ def observe(image, sim, qemu, present, active=False):
         wait_ticks(vm, 500)
         tap(vm, 684, 424)
         wait_ticks(vm, 300)
-        tap(vm, 687, 308)
+        if active:
+            (appmain.BUILD / "feature-settings.ppm").write_bytes(capture(vm, directory))
+        tap(vm, 495 if active else 687, 308)  # Direct Bluetooth tile or System.
         peer.watchdog.clear()
         if not peer.watchdog.wait(30):
             raise TimeoutError("Manager watchdog missing during the Bluetooth check")
@@ -216,7 +239,8 @@ def observe(image, sim, qemu, present, active=False):
         if last[-1] != expected:
             raise RuntimeError("Bluetooth service state changed unexpectedly")
         wait_uart(log, b"LAB Bluetooth listener=1", vm=vm)
-        tap(vm, 457, 111)
+        if not active:
+            tap(vm, 457, 111)
         wait_ticks(vm, 350)
         request = b"LAB Bluetooth query=0 posted=1"
         if active:
