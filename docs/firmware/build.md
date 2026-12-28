@@ -105,9 +105,11 @@ The [release workflow](https://github.com/guilhem/medianav-firmware/blob/main/.g
 | Output | Contents | Destination on release |
 | --- | --- | --- |
 | `build/medianav-9.1.3.zip` | `Install.exe` and `Restore.exe` for the existing 9.1.3 installation | Public release with SHA-256 checksum |
-| `private/medianav-9.1.3-full.zip` | Both executables plus the assembled system partition, including the original LG interface backup | [GitHub Packages](https://github.com/users/guilhem/packages/container/package/medianav-system) under `full-9.1.3-<commit SHA>` |
+| `private/medianav-9.1.3-full.zip` | Both executables plus the assembled system partition, including the original LG interface backup | Public release and [GitHub Packages](https://github.com/users/guilhem/packages/container/package/medianav-system) under `full-9.1.3-<commit SHA>` |
 
-The [GHCR package](https://github.com/users/guilhem/packages/container/package/medianav-system) also stores the original system as one gzip-compressed tar layer tagged `stock-9.1.3`. The workflow retrieves the layer by digest and verifies it before extraction. It checks the contents again before packaging. Keep the LG archives out of Git and public release assets.
+Download both ZIPs and `SHA256SUMS` from the [release page](https://github.com/guilhem/medianav-firmware/releases). Run `sha256sum -c SHA256SUMS` in the download directory and expect `OK` for both files.
+
+The [GHCR package](https://github.com/users/guilhem/packages/container/package/medianav-system) also stores the original system as one gzip-compressed tar layer tagged `stock-9.1.3`. The workflow retrieves the layer by digest and verifies it before extraction. It checks the contents again before packaging. The original input archives stay out of Git and release assets.
 
 In the package settings, grant `guilhem/medianav-firmware` **Write** under **Manage Actions access** for the workflow token. Review [GitHub's package access rules](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility) before granting a public repository access, including possible fork access. Keep the release job in the protected `firmware-release` environment. A manual run on `main` builds and verifies both ZIPs without uploading either one.
 
