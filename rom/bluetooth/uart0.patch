@@ -1,0 +1,33 @@
+--- a/medianav.c
++++ b/medianav.c
+@@ -57,5 +57,5 @@
+     MemoryRegion io, media;
+     bool stopped;
+-    MediaNavUart *uart3, *uart1;
++    MediaNavUart *uart3, *uart1, *uart0;
+     MediaNavGps *gps;
+     uint32_t uart[3][11], enable[3], scratch[2], counter;
+@@ -322,4 +322,8 @@
+             return data;
+         }
++        if (addr >= UART && addr < UART + 0x1000 &&
++            medianav_uart_read(s->uart0, addr & 4095, &data)) {
++            return data;
++        }
+         if (addr >= UART && addr < UART + 0x3000) {
+             unsigned n = (addr - UART) >> 12;
+@@ -590,4 +594,8 @@
+             return;
+         }
++        if (addr >= UART && addr < UART + 0x1000 &&
++            medianav_uart_write(s->uart0, addr & 4095, value)) {
++            return;
++        }
+         if (addr >= UART && addr < UART + 0x3000) {
+             unsigned n = (addr - UART) >> 12;
+@@ -699,4 +707,5 @@
+     s->uart3 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 27), NULL);
+     s->uart1 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 17), "micom");
++    s->uart0 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 88), NULL);
+     s->gps = medianav_gps_init(s->uart3);
+     medianav_gps_enable(s->gps, s->gps_sim);

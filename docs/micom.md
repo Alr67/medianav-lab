@@ -54,6 +54,8 @@ The hardware filter accepts 14 exact identifiers. Every other frame is dropped b
 
 ### Climate control, `0x31B`
 
+The original manager draws its own three-second banner. The replacement AppMain does not need to decode a setpoint message or redraw it. The [QEMU scenario](firmware/build.md#check-the-climate-banner-and-steering-keys) checks two simulated setpoints with AIR enabled (configuration byte `0x24`, bit 5), plus the disabled case. The dashboard first reports its window ready. Outside temperature uses the separate `0x558` path.
+
 | Bits | Meaning |
 | --- | --- |
 | b0[5:4] | Rear defroster, 1 on, 2 off |
@@ -68,9 +70,27 @@ The hardware filter accepts 14 exact identifiers. Every other frame is dropped b
 | b6[1:0] | Air conditioning, 1 off, 2 on |
 | b7[7:6] | Maximum ventilation, 1 on, 2 off |
 
+### Steering keys, `0x559`
+
+In the [guest test](../firmware/tests/climate.py), a raw `0x12:0x8A` update alone produces no key message. The MICOM classifies button duration before sending a separate notification. The tests inject that notification towards the manager. They do not measure switch timing.
+
+| Incoming route and code | Byte | AppMain message `0x8064`, `wParam=0x00750300` |
+| --- | --- | --- |
+| `0x02:0x36` | 3 | Voice short press, `lParam=10` |
+| `0x02:0x36` | 4 | Voice long press, `lParam=11` |
+| `0x02:0x36` | 5 or 6 | No AppMain key observed for the CAN phone button |
+| `0x02:0x20` | 9 | Generic telephone key, `lParam=0` |
+
 ### Parking sensors, `0x5E7`
 
-b1 bit 7 and b1 bit 3 report whether front and rear sensors are enabled. b5[7:5] selects the display, 2 for front, 5 for rear, 3 for both. Six 4-bit zones follow the order front outer, front centre, front outer, rear outer, rear centre, rear outer in b2, b3 and b4. Centre zones use levels 1 to 4 and outer zones use 5 to 7. The left and right sides were not established.
+b1 bit 7 and b1 bit 3 report whether front and rear sensors are enabled. b5[7:5] selects the display, 2 for front, 5 for rear, 3 for both. Read the six 4-bit zones from b2 to b4, high nibble first. In the [camera test](../firmware/tests/camera.py), each zone changes a separate part of the picture.
+
+| Screen position | Left | Centre | Right |
+| --- | --- | --- | --- |
+| Front | b2[7:4] | b2[3:0] | b3[7:4] |
+| Rear | b3[3:0] | b4[7:4] | b4[3:0] |
+
+With both displays enabled (configuration byte `0x2B` set to 8), outer levels 5, 6 and 7 add green, orange and red arcs. The corresponding centre levels in the test are 1, 3 and 4. Zero clears the arcs. Those are display levels. The physical distances and wiring of an actual car are unknown.
 
 ## Frames the MICOM can send
 
@@ -185,7 +205,9 @@ The original `MicomManager.exe` ran in Windows CE while a script played the MICO
 | Ignition and lights bits | Both changed with their notifications |
 | `DRIVE` on and off | Configuration bytes `0xE8` and `0x00` gave the results described above |
 
-The private emulator build also had stand-ins for the NOR flash and the camera video decoder. The initial run omitted AppMain. A [second test with the replacement dashboard](appmain.md) checked ignition, illumination and both valid and unavailable temperature notifications. Climate and parking messages remain unverified.
+The private emulator build also had stand-ins for the NOR flash and the camera video decoder. The initial run omitted AppMain. A [second test with the replacement dashboard](appmain.md) checked ignition, illumination and both valid and unavailable temperature notifications. Later firmware tests exercised the [climate banner](firmware/build.md#check-the-climate-banner-and-steering-keys), [rear parking window](../firmware/tests/tuner.py) and [six parking zones and reverse camera](firmware/build.md#test-the-reverse-camera) with synthetic inputs.
+
+The original RVC library has no embedded PE resource directory (REA `inspect_pe_resources`, `ev_35a02e1ee6bc0007dcfdad263e520d4b8d9afe240195bb56b07dadec0b7c10a6`). With no theme images the parking window opened, but its arcs were missing. Adding just the private `Img/M0/adas` directory to the guest restored the arcs.
 
 ## What to verify next
 

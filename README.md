@@ -45,6 +45,16 @@ The [wired projection demo](docs/projection.md) pairs a simulated phone with the
 
 The phone sends the lab's own test screens and tone. This exercises the virtual USB cable, video decoder, touch and audio. It does not run Google apps or connect to a real phone.
 
+## Test the Media Nav firmware
+
+The lab documents and tests the replacement dashboard from [MediaNav Firmware](https://github.com/guilhem/medianav-firmware). With that repository cloned beside this one, run its host checks with GNU Make and a C11 compiler.
+
+```sh
+make test-firmware
+```
+
+The [firmware guide](docs/firmware/README.md) covers the overlay build, the QEMU tests with a private fixture and Bluetooth. It is for emulator use.
+
 ## Contribute
 
 | Goal | Start here | Check |

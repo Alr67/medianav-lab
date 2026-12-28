@@ -1,0 +1,126 @@
+--- a/dma.c
++++ b/dma.c
+@@ -24,6 +24,7 @@
+ 
+ /* Single-stride, interrupting descriptors with valid-bit clearing. */
+ #define TO_UART0  0xbe001904
++#define FROM_UART0 0x83f01904
+ #define FROM_CARD 0x93fa1904
+ #define TO_CARD   0xbe8a1904
+ #define TO_PSC2   0xbf251904
+@@ -48,6 +49,9 @@
+     uint8_t *ram;
+     uint64_t ram_size;
+     qemu_irq dma_line;
++    uint32_t bt_rx_remaining[16];
++    unsigned bt_rx_channel;
++    bool bt_descriptor[16], bt_rx_received[16];
+     uint32_t ddma[4], chan[16][3], cursor[16];
+ 
+     Notifier cleanup;
+@@ -205,6 +209,7 @@
+ {
+     MediaNavDma *s = opaque;
+     uint32_t length = s->psc0_tx.length;
++    sco_pcm_write(s->psc0_pcm, length);
+     if (qemu_chr_fe_backend_connected(&s->psc0_sink) &&
+         qemu_chr_fe_write(&s->psc0_sink, s->psc0_pcm, length) != (int)length) {
+         error_report("PSC0 playback capture write failed");
+@@ -218,11 +223,7 @@
+ {
+     MediaNavDma *s = opaque;
+     uint8_t samples[sizeof(s->psc0_pcm)] = {0};
+-    if (s->mic_tone) {
+-        /* 2 kHz left and 250 Hz right differ from PSC2. Blocks of 64 frames. */
+-        mic_tones(samples, s->psc0_rx.length, 8000, 250, 8, &s->psc0_phase,
+-                  &s->psc0_frames, 64);
+-    }
++    sco_pcm_read(samples, s->psc0_rx.length);
+     if (address_space_write(&address_space_memory, s->psc0_dest, MEMTXATTRS_UNSPECIFIED,
+                             samples, s->psc0_rx.length) != MEMTX_OK) {
+         error_report("PSC0 capture DMA failed");
+@@ -386,6 +387,23 @@
+     if (channel == s->rx_channel && cmd != FROM_PSC2) {
+         s->rx_end = 0;
+     }
++    if (cmd == FROM_UART0 && source == UART) {
++        unsigned length = ldl_le_p(d + 4);
++        unsigned dest = ldl_le_p(d + 16);
++        if (!length || length > s->ram_size || dest > s->ram_size - length) {
++            return false;
++        }
++        if (!s->bt_rx_remaining[channel]) {
++            s->bt_rx_remaining[channel] = length;
++        }
++        unsigned remaining = s->bt_rx_remaining[channel];
++        if (remaining > length) {
++            return false;
++        }
++        s->bt_rx_channel = channel;
++        s->bt_descriptor[channel] = true;
++        return true;
++    }
+     if (!(cmd >> 31) || (src < 8 && (src & 1) &&
+         source == UART + ((src >> 1) << 12))) {
+         return true; /* Vacant descriptor or UART waiting for input. */
+@@ -480,10 +498,14 @@
+             *value = (s->ddma[1] >> n) & 1;
+             break;
+         case 0x14:
+-            *value = !(ch[0] & 1); /* Halted only when disabled. */
++            *value = (!(ch[0] & 1)) | (s->bt_descriptor[n] ? 6 : 0);
+             break;
+         case 0x18:
+-            *value = 0;
++            *value = s->bt_rx_remaining[n];
++            if (s->bt_rx_received[n]) {
++                fprintf(stderr, "CTLAB bcsp_residue remaining=%u\n", *value);
++                s->bt_rx_received[n] = false;
++            }
+             break;
+         default:
+             return false;
+@@ -508,6 +530,10 @@
+         switch (addr & 255) {
+         case 0: case 4: case 8:
+             ch[(addr & 255) / 4] = value;
++            if ((addr & 255) == 4) {
++                s->bt_rx_remaining[n] = 0;
++                s->bt_rx_received[n] = false;
++            }
+             if (!(ch[0] & 1) || (addr & 255) == 4) {
+                 s->cursor[n] = ch[1];
+                 if (n == s->channel) {
+@@ -550,8 +576,32 @@
+             }
+             return true;
+         case 0x14:
++            if (value & 6) s->bt_descriptor[n] = false;
+             return true;
+         }
+     }
+     return false;
+ }
++
++size_t controller_dma_receive(void *opaque, const uint8_t *bytes, size_t count)
++{
++    MediaNavDma *s = opaque;
++    unsigned channel = s->bt_rx_channel;
++    unsigned remaining = s->bt_rx_remaining[channel];
++    unsigned address = s->cursor[channel];
++    if (!count || count > remaining || !(s->chan[channel][0] & 1) ||
++        address > s->ram_size - 32 || (address & 31)) {
++        return 0;
++    }
++    uint8_t *d = s->ram + address;
++    unsigned length = ldl_le_p(d + 4);
++    unsigned dest = ldl_le_p(d + 16);
++    if (ldl_le_p(d) != FROM_UART0 || ldl_le_p(d + 8) != UART ||
++        length < remaining || length > s->ram_size || dest > s->ram_size - length) {
++        return 0;
++    }
++    memcpy(s->ram + dest + length - remaining, bytes, count);
++    s->bt_rx_remaining[channel] -= count;
++    s->bt_rx_received[channel] = true;
++    return count;
++}

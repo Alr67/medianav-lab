@@ -1,0 +1,549 @@
+--- a/rom/medianav.c
++++ b/rom/medianav.c
+@@ -37,6 +37,10 @@
+ #define USB   0x14021000
+ #define OTG   0x14022000
+ #define LCD   0x15000000
++#define CIM   0x14004000
++#define CIM_IRQ 96
++#define ITE   0x14010000
++#define ITE_IRQ 92 /* as connected by the CE driver */
+ #define PLL   66
+ 
+ #define TYPE_MEDIANAV_MACHINE MACHINE_TYPE_NAME("medianav")
+@@ -70,6 +74,11 @@
+     uint32_t gpu_mmu[2][9], gp[28], pp[18];
+     uint32_t otg[0x820 / 4], usb[51], vss[12];
+     uint32_t pin[128], mask[4], pending[4], level[4], gpic_dma;
++    uint32_t cim[0xd0 / 4];
++    QEMUTimer *cim_frame;
++    unsigned cim_frames;
++    uint32_t ite[0x714 / 4];
++    bool camera_signal;
+ };
+ 
+ static void unsupported(Lab *s, hwaddr addr, unsigned size, bool write)
+@@ -203,6 +212,292 @@
+     }
+ }
+ 
++/*
++ * Au1300 camera capture, limited to the one mode the CE 9.1.3 driver programs:
++ * DMA A and B each receive one 720x240 field of packed 4:2:2 (UYVY byte order
++ * assumed). The picture is synthetic: no video input or timing is modelled.
++ */
++#define CAPTURE_WIDTH 720
++#define FIELD_LINES 240
++#define CAPTURE_STRIDE (CAPTURE_WIDTH * 2)
++#define FIELD_BYTES (CAPTURE_STRIDE * FIELD_LINES)
++
++/*
++ * TW9900 video decoder on the PSC3 SMBus, limited to the transfers of the CE
++ * 9.1.3 camera library: byte writes to its setup registers, and byte reads of
++ * the product ID (00000, revision 0) and of the chip status. Setup values are
++ * accepted and ignored. Status is a fixture selected by the camera-signal
++ * property. Register 0x01, Renesas TW9900 datasheet FN7767 rev. 5.00:
++ * 7 video loss, 6 H lock, 5 subcarrier lock, 4 even field, 3 V lock,
++ * 2 reserved, 1 no color burst, 0 50 Hz source.
++ */
++#define SMB_RESTART (1U << 28)
++#define SMB_STOP (1U << 29)
++#define DECODER_NO_VIDEO 0x80  /* video loss, nothing locked */
++#define DECODER_LOCKED 0x68    /* 60 Hz color source, all three locks */
++
++static bool camera_decoder_transfer(Lab *s)
++{
++    static const uint8_t setup[] = {
++        0x02, 0x03, 0x08, 0x0a, 0x0d, 0x10, 0x11, 0x12,
++        0x13, 0x14, 0x15, 0x17, 0x1a, 0x1c, 0x24, 0x2f,
++    };
++    const uint32_t *tx = s->tx;
++
++    if (s->tx_count == 3 && tx[0] == 0x88 && (tx[2] & ~255U) == SMB_STOP) {
++        return tx[1] < 256 && memchr(setup, tx[1], sizeof(setup));
++    }
++    if (s->tx_count == 4 && tx[0] == 0x88 && (tx[1] & ~1U) == SMB_RESTART &&
++        tx[2] == 0x89 && tx[3] == SMB_STOP) {
++        s->rx[0] = !(tx[1] & 1) ? 0 :
++                   s->camera_signal ? DECODER_LOCKED : DECODER_NO_VIDEO;
++        s->rx_count = 1;
++        return true;
++    }
++    return false;
++}
++
++static bool camera_dma_ok(uint64_t addr, uint64_t len)
++{
++    return !(addr & 3) &&
++           (addr + len <= RAM_SIZE ||
++            (addr >= 0x30000000 && addr + len <= 0x40000000));
++}
++
++static void cim_irq(Lab *s)
++{
++    level_irq(s, CIM_IRQ, s->cim[0x1c / 4] & s->cim[0x18 / 4]);
++}
++
++/*
++ * Test picture, top to bottom: 75% colour bars with a red square at top left,
++ * a black band, a grey ramp, then a white block that moves with each frame.
++ */
++static void camera_pattern(uint8_t *line, unsigned y, unsigned frame)
++{
++    static const uint8_t bars[8][3] = { /* Y, U, V (BT.601) */
++        { 180, 128, 128 }, { 162,  44, 142 }, { 131, 156,  44 },
++        { 112,  72,  58 }, {  84, 184, 198 }, {  65, 100, 212 },
++        {  35, 212, 114 }, {  16, 128, 128 },
++    };
++
++    for (unsigned x = 0; x < CAPTURE_WIDTH; x += 2) {
++        uint8_t luma = 16, u = 128, v = 128;
++
++        if (y < 192) {
++            const uint8_t *c = bars[x / 90];
++
++            if (y >= 16 && y < 80 && x >= 16 && x < 80) {
++                c = bars[5];
++            }
++            luma = c[0];
++            u = c[1];
++            v = c[2];
++        } else if (y >= 288 && y < 384) {
++            luma = 16 + x * 219 / (CAPTURE_WIDTH - 2);
++        } else if (y >= 400 && y < 464 &&
++                   x - (frame * 16 % 640) < 64) {
++            luma = 235;
++        }
++        line[2 * x] = u;
++        line[2 * x + 1] = luma;
++        line[2 * x + 2] = v;
++        line[2 * x + 3] = luma;
++    }
++}
++
++static void cim_capture(void *opaque)
++{
++    Lab *s = opaque;
++    uint8_t line[CAPTURE_STRIDE];
++
++    ++s->cim_frames;
++    if (s->cim[0x04 / 4] != 0x44a88 || s->cim[0x08 / 4] != 0x93 ||
++        s->cim[0x8c / 4] != FIELD_BYTES || s->cim[0xac / 4] != FIELD_BYTES ||
++        s->cim[0xcc / 4]) {
++        unsupported(s, CIM + 0x10, 4, true);
++        return;
++    }
++    for (unsigned field = 0; field < 2; ++field) {
++        uint64_t addr = s->cim[(0x80 + 0x20 * field) / 4];
++
++        if (!camera_dma_ok(addr, FIELD_BYTES)) {
++            unsupported(s, addr, 4, true);
++            return;
++        }
++        for (unsigned y = 0; y < FIELD_LINES; ++y) {
++            camera_pattern(line, 2 * y + field, s->cim_frames);
++            if (address_space_write(&address_space_memory,
++                                    addr + y * CAPTURE_STRIDE,
++                                    MEMTXATTRS_UNSPECIFIED, line,
++                                    sizeof(line)) != MEMTX_OK) {
++                unsupported(s, addr, 4, true);
++                return;
++            }
++        }
++    }
++    s->cim[0x1c / 4] |= 1; /* frame done */
++    cim_irq(s);
++}
++
++static bool cim_write(Lab *s, unsigned offset, uint32_t value)
++{
++    switch (offset) {
++    case 0x00:
++        if (value > 1) {
++            return false;
++        }
++        if (!value) {
++            timer_del(s->cim_frame);
++        }
++        break;
++    case 0x10: /* 2 starts one capture; 0 and 4 stop it */
++        if (value == 2 && s->cim[0]) {
++            timer_mod_ns(s->cim_frame, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++                         NANOSECONDS_PER_SECOND / 30);
++        } else if (value == 0 || value == 4) {
++            timer_del(s->cim_frame);
++        } else {
++            return false;
++        }
++        break;
++    case 0x1c:
++        s->cim[0x1c / 4] &= ~value;
++        cim_irq(s);
++        return true;
++    case 0x04: case 0x08: case 0x18:
++    case 0x80: case 0x8c: case 0xa0: case 0xac: case 0xc0: case 0xcc:
++        break;
++    default:
++        return false;
++    }
++    s->cim[offset / 4] = value;
++    if (offset == 0x18) {
++        cim_irq(s);
++    }
++    return true;
++}
++
++/*
++ * MAE ITE scaler, limited to the camera job the CE 9.1.3 driver programs:
++ * 718x480 packed 4:2:2 to 800x480 RGB565. The programmed colour matrix, offsets
++ * and horizontal step are used; the filter tables are ignored (nearest pixel).
++ */
++#define ITE_SRC_WIDTH 718
++#define ITE_SRC_STRIDE (ITE_SRC_WIDTH * 2)
++#define ITE_DST_WIDTH 800
++#define ITE_DST_STRIDE (ITE_DST_WIDTH * 2)
++#define ITE_LINES 480
++
++static void ite_irq(Lab *s)
++{
++    level_irq(s, ITE_IRQ, s->ite[0x710 / 4] & s->ite[0x70c / 4] & 1);
++}
++
++/* Matrix entries are sign-magnitude Q10. */
++static int ite_coefficient(uint32_t value)
++{
++    return value & 0x1000 ? -(int)(value & 0xfff) : (int)(value & 0xfff);
++}
++
++static uint8_t ite_channel(const Lab *s, unsigned row, int y, int u, int v)
++{
++    const uint32_t *m = &s->ite[0x400 / 4 + 3 * row];
++    int offset = (int16_t)s->ite[0x424 / 4 + row]; /* Q4 */
++    int value = ite_coefficient(m[0]) * y + ite_coefficient(m[1]) * u +
++                ite_coefficient(m[2]) * v + offset * 64 + 512;
++
++    return value < 0 ? 0 : MIN(value >> 10, 255);
++}
++
++static bool ite_job_known(const Lab *s)
++{
++    static const struct { uint16_t offset; uint32_t value; } job[] = {
++        { 0x000, 0xe5c4 }, { 0x004, 0x10000 }, { 0x008, 0 },
++        { 0x400, 0x4a7 }, { 0x404, 0 }, { 0x408, 0x662 },
++        { 0x40c, 0x4a7 }, { 0x410, 0x1191 }, { 0x414, 0x1340 },
++        { 0x418, 0x4a7 }, { 0x41c, 0x811 }, { 0x420, 0 },
++        { 0x424, 0xf211 }, { 0x428, 0x879 }, { 0x42c, 0xeeb3 },
++        { 0x500, 0x44 }, { 0x504, 0x01e002ce }, { 0x50c, ITE_SRC_STRIDE },
++        { 0x514, ITE_SRC_STRIDE }, { 0x51c, ITE_SRC_STRIDE },
++        { 0x600, 0x408 }, { 0x604, ITE_LINES }, { 0x60c, ITE_DST_STRIDE },
++        { 0x700, 1 },
++    };
++
++    for (unsigned i = 0; i < ARRAY_SIZE(job); ++i) {
++        if (s->ite[job[i].offset / 4] != job[i].value) {
++            return false;
++        }
++    }
++    return s->ite[0x510 / 4] == s->ite[0x508 / 4] &&
++           s->ite[0x518 / 4] == s->ite[0x508 / 4];
++}
++
++static bool ite_run(Lab *s)
++{
++    uint64_t src = s->ite[0x508 / 4], dst = s->ite[0x608 / 4];
++    uint32_t step = s->ite[0];
++    uint8_t in[ITE_SRC_STRIDE], out[ITE_DST_STRIDE];
++
++    if (!ite_job_known(s) ||
++        !camera_dma_ok(src, (uint64_t)ITE_SRC_STRIDE * ITE_LINES) ||
++        !camera_dma_ok(dst, (uint64_t)ITE_DST_STRIDE * ITE_LINES)) {
++        return false;
++    }
++    for (unsigned line = 0; line < ITE_LINES; ++line) {
++        if (address_space_read(&address_space_memory,
++                               src + line * ITE_SRC_STRIDE,
++                               MEMTXATTRS_UNSPECIFIED, in,
++                               sizeof(in)) != MEMTX_OK) {
++            return false;
++        }
++        for (unsigned x = 0; x < ITE_DST_WIDTH; ++x) {
++            unsigned sx = MIN((x * step) >> 16, ITE_SRC_WIDTH - 1);
++            const uint8_t *pair = in + 4 * (sx / 2);
++            int y = in[2 * sx + 1], u = pair[0], v = pair[2];
++
++            stw_le_p(out + 2 * x,
++                     (ite_channel(s, 0, y, u, v) >> 3) << 11 |
++                     (ite_channel(s, 1, y, u, v) >> 2) << 5 |
++                     ite_channel(s, 2, y, u, v) >> 3);
++        }
++        if (address_space_write(&address_space_memory,
++                                dst + line * ITE_DST_STRIDE,
++                                MEMTXATTRS_UNSPECIFIED, out,
++                                sizeof(out)) != MEMTX_OK) {
++            return false;
++        }
++    }
++    return true;
++}
++
++static bool ite_write(Lab *s, unsigned offset, uint32_t value)
++{
++    if (offset == 0x704) {
++        if (value == 1) { /* start */
++            if (!ite_run(s)) {
++                return false;
++            }
++            s->ite[0x710 / 4] = 1;
++        } else if (value == 2) { /* reset */
++            s->ite[0x710 / 4] = 0;
++        } else {
++            return false;
++        }
++    } else if (offset == 0x710) {
++        s->ite[0x710 / 4] &= ~value;
++    } else if (offset <= 8 || (offset >= 0x100 && offset <= 0x430) ||
++               (offset >= 0x500 && offset <= 0x51c) ||
++               (offset >= 0x600 && offset <= 0x60c) ||
++               offset == 0x700 || offset == 0x70c) {
++        s->ite[offset / 4] = value;
++    } else {
++        return false;
++    }
++    ite_irq(s);
++    return true;
++}
++
+ static void lcd_irq(Lab *s)
+ {
+     level_irq(s, 91, s->lcd[0x48 / 4] & s->lcd[0x4c / 4]);
+@@ -287,6 +582,9 @@
+         case USB + 0xc0: case USB + 0xc4: case USB + 0xc8:
+             return s->usb[(addr - USB) / 4];
+         }
++        if (addr == CIM || addr == CIM + 0x14 || addr == CIM + 0x1c) {
++            return s->cim[(addr - CIM) / 4]; /* status 0x14 stays idle */
++        }
+         uint32_t data;
+         if (medianav_storage_read(s->storage, addr, &data) ||
+             medianav_dma_read(s->dma, addr, &data)) {
+@@ -487,6 +785,14 @@
+             break;
+         }
+         }
++        if (addr >= CIM && addr < CIM + sizeof(s->cim) &&
++            cim_write(s, addr - CIM, value)) {
++            return;
++        }
++        if (addr >= ITE && addr < ITE + sizeof(s->ite) &&
++            ite_write(s, addr - ITE, value)) {
++            return;
++        }
+         if (medianav_storage_write(s->storage, addr, value) ||
+             medianav_dma_write(s->dma, addr, value)) {
+             return;
+@@ -538,22 +844,14 @@
+                     return;
+                 }
+                 if ((p[0] & 7) == 5 && (value & 1)) {
+-                    if (s->tx_count && (s->tx[0] & 0xfe) >> 1 == 0x44) {
+-                        /* Private experiment: camera decoder stub, reads as zero. */
+-                        s->rx_count = 0;
+-                        for (unsigned i = 0; i < s->tx_count; ++i) {
+-                            if ((s->tx[i] & 0xff) == 0x89) {
+-                                s->rx[0] = 0;
+-                                s->rx_count = 1;
+-                            }
+-                        }
+-                        p[6] |= 1U << 4;
+-                    } else if (!s->tx_count || (s->tx[0] >> 1) != 0x48) {
++                    unsigned target = s->tx_count ? s->tx[0] >> 1 : 0;
++                    if (target != 0x44 && target != 0x48) {
+                         p[6] |= 1U << 29; /* address NACK */
+                     } else if (p == s->psc[3] &&
+-                               medianav_touch_transfer(s->touch, s->tx,
+-                                                       s->tx_count, s->rx,
+-                                                       &s->rx_count)) {
++                               (target == 0x44 ? camera_decoder_transfer(s) :
++                                medianav_touch_transfer(s->touch, s->tx,
++                                                        s->tx_count, s->rx,
++                                                        &s->rx_count))) {
+                         p[6] |= 1U << 4; /* Master done. */
+                     } else {
+                         break;
+@@ -621,8 +919,6 @@
+         case SYS + 0x1c: s->scratch[1] = value; return;
+         case SYS + 0x48: s->rtc.value = value; return;
+         case SYS + 0x04: s->toy.value = value; return;
+-        case 0x14010700: case 0x14010704:
+-            return; /* ITE setup writes only. */
+         case SYS + 0x00: s->toy.trim = value & 0xffff; return;
+         case SYS + 0x44: s->rtc.trim = value & 0xffff; return;
+         case SYS + 8: case SYS + 12: case SYS + 16:
+@@ -692,6 +988,7 @@
+     s->rtc.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tick, &s->rtc);
+     s->toy.trim = 32767;
+     s->frame = timer_new_ns(QEMU_CLOCK_VIRTUAL, lcd_refresh, s);
++    s->cim_frame = timer_new_ns(QEMU_CLOCK_VIRTUAL, cim_capture, s);
+     /* shortcut: start with an enabled LCD until the bootloader runs. */
+     s->lcd[1] = (1U << 31) | (799U << 19) | (479U << 8);
+     lcd_refresh(s);
+@@ -752,8 +1049,20 @@
+     s->gps_sim = value;
+ }
+ 
++static bool get_camera_signal(Object *obj, Error **errp)
++{
++    return MEDIANAV_MACHINE(obj)->camera_signal;
++}
++
++static void set_camera_signal(Object *obj, bool value, Error **errp)
++{
++    MEDIANAV_MACHINE(obj)->camera_signal = value;
++}
++
+ static void lab_machine(MachineClass *mc)
+ {
++    object_class_property_add_bool(OBJECT_CLASS(mc), "camera-signal",
++                                   get_camera_signal, set_camera_signal);
+     object_class_property_add_bool(OBJECT_CLASS(mc), "mic-tone", get_mic_tone, set_mic_tone);
+     object_class_property_add_bool(OBJECT_CLASS(mc), "gps-sim", get_gps_sim, set_gps_sim);
+     mc->desc = "Media Nav Evolution lab (partial Au13xx, direct entry)";
+--- a/rom/display.c
++++ b/rom/display.c
+@@ -14,11 +14,19 @@
+ enum {
+     LCD_SCREEN = 0x004 / 4,
+     LCD_WINENABLE = 0x024 / 4,
++    LCD_COLORKEY = 0x028 / 4,
++    LCD_COLORKEYMSK = 0x02c / 4,
+     LCD_WINCTRL0 = 0x100 / 4,
+     LCD_WINCTRL1 = 0x104 / 4,
+     LCD_WINCTRL2 = 0x108 / 4,
+     LCD_WINBUF0 = 0x10c / 4,
+     LCD_WINBUFCTRL = 0x114 / 4,
++    /* Window 3, the camera overlay. */
++    LCD_WIN3CTRL0 = 0x160 / 4,
++    LCD_WIN3CTRL1 = 0x164 / 4,
++    LCD_WIN3CTRL2 = 0x168 / 4,
++    LCD_WIN3BUF1 = 0x170 / 4,
++    LCD_WIN3BUFCTRL = 0x174 / 4,
+ };
+ 
+ typedef struct MediaNavDisplay {
+@@ -27,21 +35,9 @@
+     QemuConsole *console;
+ } MediaNavDisplay;
+ 
+-static const uint8_t *framebuffer(const MediaNavDisplay *s)
++static const uint8_t *framebuffer(const MediaNavDisplay *s, uint32_t addr)
+ {
+-    const uint32_t *lcd = s->lcd;
+-    uint32_t addr = lcd[LCD_WINBUF0];
+-
+-    /*
+-     * The observed mode uses one full-screen window with packed LE RGB565,
+-     * a 1600-byte stride and buffer zero.
+-     */
+-    if (lcd[LCD_SCREEN] != ((1U << 31) | ((WIDTH - 1U) << 19) |
+-                            ((HEIGHT - 1U) << 8)) ||
+-        lcd[LCD_WINENABLE] != 1 || lcd[LCD_WINCTRL0] != 0x3fe ||
+-        lcd[LCD_WINCTRL1] != 0x2c58f9df || lcd[LCD_WINCTRL2] != 0x864000 ||
+-        lcd[LCD_WINBUFCTRL] != 0 || !memory_region_is_ram(s->media) ||
+-        addr < MEDIA_BASE || (addr & 3) ||
++    if (!memory_region_is_ram(s->media) || addr < MEDIA_BASE || (addr & 3) ||
+         (uint64_t)(addr - MEDIA_BASE) + FRAME_BYTES >
+             memory_region_size(s->media)) {
+         return NULL;
+@@ -51,29 +47,81 @@
+            (addr - MEDIA_BASE);
+ }
+ 
++/*
++ * The observed modes use full-screen windows with packed LE RGB565 and a
++ * 1600-byte stride: the UI alone, or the UI with the camera in window 3.
++ * Anything else shows a black screen.
++ */
++static bool select_planes(const MediaNavDisplay *s, const uint8_t **ui,
++                          const uint8_t **camera)
++{
++    const uint32_t *lcd = s->lcd;
++
++    *camera = NULL;
++    if (lcd[LCD_SCREEN] != ((1U << 31) | ((WIDTH - 1U) << 19) |
++                            ((HEIGHT - 1U) << 8)) ||
++        lcd[LCD_WINCTRL0] != 0x3fe || lcd[LCD_WINCTRL1] != 0x2c58f9df ||
++        lcd[LCD_WINCTRL2] != 0x864000 || lcd[LCD_WINBUFCTRL] != 0) {
++        return false;
++    }
++    *ui = framebuffer(s, lcd[LCD_WINBUF0]);
++    if (!*ui) {
++        return false;
++    }
++    if (lcd[LCD_WINENABLE] == 1) {
++        return true;
++    }
++    if (lcd[LCD_WINENABLE] != 9 || lcd[LCD_COLORKEY] != 8 ||
++        lcd[LCD_COLORKEYMSK] != 0xffffff || lcd[LCD_WIN3CTRL0] != 0 ||
++        lcd[LCD_WIN3CTRL1] != 0x8c18f9df ||
++        lcd[LCD_WIN3CTRL2] != 0x03064000 || lcd[LCD_WIN3BUFCTRL] != 1) {
++        return false;
++    }
++    *camera = framebuffer(s, lcd[LCD_WIN3BUF1]);
++    return *camera != NULL;
++}
++
++static uint32_t expand_rgb565(unsigned pixel)
++{
++    unsigned r = pixel >> 11;
++    unsigned g = (pixel >> 5) & 63;
++    unsigned b = pixel & 31;
++
++    return ((r << 3) | (r >> 2)) << 16 | ((g << 2) | (g >> 4)) << 8 |
++           ((b << 3) | (b >> 2));
++}
++
++/*
++ * Window 3 colour-key mode 3 is not documented in the available sources. It is
++ * modelled as destination keying: the camera shows only where the UI holds the
++ * key colour, so whatever the guest draws over the camera area stays visible.
++ */
+ static bool display_update(void *opaque)
+ {
+     MediaNavDisplay *s = opaque;
+     DisplaySurface *surface = qemu_console_surface(s->console);
+     uint8_t *data = surface_data(surface);
+     int stride = surface_stride(surface);
+-    const uint8_t *src = framebuffer(s);
++    const uint8_t *ui, *camera;
+ 
+-    if (!src) {
++    if (!select_planes(s, &ui, &camera)) {
+         memset(data, 0, stride * HEIGHT);
+     } else {
++        uint32_t key = s->lcd[LCD_COLORKEY];
++        uint32_t mask = s->lcd[LCD_COLORKEYMSK];
++
+         for (int y = 0; y < HEIGHT; y++) {
+             uint32_t *dst = (uint32_t *)(data + y * stride);
+ 
+-            for (int x = 0; x < WIDTH; x++, src += 2) {
+-                unsigned pixel = lduw_le_p(src);
+-                unsigned r = pixel >> 11;
+-                unsigned g = (pixel >> 5) & 63;
+-                unsigned b = pixel & 31;
+-
+-                dst[x] = rgb_to_pixel32((r << 3) | (r >> 2),
+-                                        (g << 2) | (g >> 4),
+-                                        (b << 3) | (b >> 2));
++            for (int x = 0; x < WIDTH; x++) {
++                size_t at = (size_t)(y * WIDTH + x) * 2;
++                uint32_t rgb = expand_rgb565(lduw_le_p(ui + at));
++
++                if (camera && !((rgb ^ key) & mask)) {
++                    rgb = expand_rgb565(lduw_le_p(camera + at));
++                }
++                dst[x] = rgb_to_pixel32(rgb >> 16, (rgb >> 8) & 255,
++                                        rgb & 255);
+             }
+         }
+     }

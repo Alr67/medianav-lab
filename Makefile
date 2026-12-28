@@ -298,3 +298,51 @@ wince-appmain: build/rt/AppMain.exe build/rt/rtaausb.dll
 test-appmain: wince-appmain
 	@test -n "$(IMAGE)" && test -n "$(SIM)" || { echo "Set IMAGE and SIM to the private CE kernel and MICOM fixture" >&2; exit 1; }
 	PYTHONPATH=rom $(PYTHON) -B tests/appmain.py "$(IMAGE)" "$(SIM)"
+
+# The existing lab demo and its pinned receiver build independently of the firmware.
+FIRMWARE ?= ../medianav-firmware
+FIRMWARE_MAKE = $(MAKE) -C "$(FIRMWARE)" -f Makefile -f "$(CURDIR)/firmware/checks.mk"
+unexport MEDIANAV_UNIT_PEM
+
+.PHONY: test-firmware test-private-overlay firmware-fixture test-firmware-appmain test-bluetooth
+test-firmware test-private-overlay firmware-fixture:
+	$(FIRMWARE_MAKE) $@
+
+firmware-fixture: check-guest-inputs
+.PHONY: check-guest-inputs
+check-guest-inputs:
+	@test -f "$(IMAGE)" && test -d "$(SIM)" || { echo "Set IMAGE and SIM to the CE kernel and private simulator" >&2; exit 1; }
+
+test-firmware-appmain: firmware-fixture
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/emulator.py "$(IMAGE)" "$(SIM)"
+
+QEMU_CAMERA ?= build/camera/qemu-system-mipsel
+.PHONY: test-camera test-preferences test-climate test-usb-scan
+test-camera: firmware-fixture
+	@test -x "$(QEMU_CAMERA)" || { echo "Build it with rom/camera/build.sh" >&2; exit 1; }
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/camera.py "$(IMAGE)" "$(SIM)" "$(QEMU_CAMERA)"
+
+test-preferences test-climate: firmware-fixture
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/$(@:test-%=%).py "$(IMAGE)" "$(SIM)"
+
+test-usb-scan: firmware-fixture
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/usb_scan.py "$(IMAGE)" "$(SIM)"
+
+test-bluetooth: firmware-fixture
+	@test -x "$(QEMU_BLUE)" || { echo "Set QEMU_BLUE to the UART0-enabled QEMU" >&2; exit 1; }
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/bluetooth.py "$(IMAGE)" "$(SIM)" "$(QEMU_BLUE)"
+
+.PHONY: test-bluetooth-peer
+test-bluetooth-peer: firmware-fixture
+	@test -x "$(QEMU_BLUE)" || { echo "Set QEMU_BLUE to the peer build" >&2; exit 1; }
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/bluetooth.py "$(IMAGE)" "$(SIM)" "$(QEMU_BLUE)" --peer
+
+KIT ?= $(FIRMWARE)/private/firmware
+.PHONY: test-install test-stock-boot
+test-install: check-guest-inputs
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/install.py "$(IMAGE)" "$(SIM)" "$(KIT)"
+
+test-stock-boot:
+	@test -x "$(QEMU_BLUE)" || { echo "Set QEMU_BLUE to the passive UART0 build" >&2; exit 1; }
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/stock_boot.py "$(SIM)" "$(KIT)" \
+	    "$(FIRMWARE)/build/rt/installed.exe" "$(QEMU_BLUE)"

@@ -1,0 +1,23 @@
+--- a/dma.c
++++ b/dma.c
+@@ -24,4 +24,5 @@
+ 
+ /* Single-stride, interrupting descriptors with valid-bit clearing. */
++#define TO_UART0  0xbe001904
+ #define FROM_CARD 0x93fa1904
+ #define TO_CARD   0xbe8a1904
+@@ -395,4 +396,14 @@
+     if (next >= (s->ram_size >> 5) || !length || length > s->ram_size) {
+         return false;
++    }
++    if (cmd == TO_UART0 && dest == UART + 4) {
++        if (source > s->ram_size - length) {
++            return false;
++        }
++        /* shortcut: untimed TX to the null sink; model the FIFO before attaching a peer. */
++        complete(s, channel, next);
++        /* CE fills the descriptor named by the current pointer on the next write. */
++        ch[1] = s->cursor[channel];
++        return true;
+     }
+     if (cmd == FROM_PSC2 && source == PSC2_DATA) {

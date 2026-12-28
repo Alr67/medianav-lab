@@ -99,18 +99,23 @@ def decode_touch(body):
     return event[3], pointer[1], pointer[2]
 
 
-def decode_key(body):
+def packed_keys(keys):
+    return b"".join(b"\x82\x80\x04" if k == NAVIGATION else bytes((k,)) for k in keys)
+
+
+def decode_key(body, codes=PHONE_KEYS, *, long_press=False):
     report = fields(body)
     _require(report.get(1, 0) > 0 and 3 not in report, "Expected a timestamped key report without touch")
     keys = [fields(value) for number, value in _pairs(report[4]) if number == 1]
     _require(len(keys) == 1, "Expected one key per report")
     key = keys[0]
-    _require(key[1] in PHONE_KEYS and key[2] in (0, 1) and not key.get(3) and not key.get(4),
+    _require(key[1] in codes and key[2] in (0, 1) and not key.get(3) and key.get(4, 0) == long_press,
              f"Unexpected phone key: {key}")
     return key[1], bool(key[2])
 
 
 class Session:
+    keys = PHONE_KEYS
     timeout = 30  # seconds for each wait on the guest; the emulated CPU is slow
     mic_stream = None
 
@@ -207,8 +212,8 @@ class Session:
         _require([s[1] for s in services] == [*range(INPUT, MIC + 1), PLAYBACK], "Unexpected services")
         _require(services[-1].get(9) == b"", "Missing media playback service")
         codes = tuple(value for number, value in _pairs(services[0][4]) if number == 1)
-        # Nanopb emits the same four varints as one packed field.
-        _require(codes in (PHONE_KEYS, (b"\x58\x55\x57\x82\x80\x04",)), f"Unexpected phone keys: {codes}")
+        # Nanopb emits the same varints as one packed field.
+        _require(codes in (self.keys, (packed_keys(self.keys),)), f"Unexpected phone keys: {codes}")
 
     def open_channel(self, channel, *, allow_mic=False):
         self.send(channel, 7, bytes((0x08, 0, 0x10, channel)), control=True)
@@ -240,14 +245,14 @@ class Session:
         self.bind_keys(keys)
 
     def bind_keys(self, keys):
-        _require(len(keys) <= len(PHONE_KEYS) and all(k in PHONE_KEYS for k in keys), "Unexpected key list")
-        packed = b"".join(b"\x82\x80\x04" if k == NAVIGATION else bytes((k,)) for k in keys)
+        _require(len(keys) <= len(self.keys) and all(k in self.keys for k in keys), "Unexpected key list")
+        packed = packed_keys(keys)
         self.send(INPUT, 0x8002, bytes((10, len(packed))) + packed if keys else b"")
         _require(fields(self.expect(INPUT, 0x8003)).get(1) == 0, "Input binding failed")
 
-    def expect_key(self, code, *, allow_mic=False):
-        for down in (True, False):
-            event = decode_key(self.expect(INPUT, 0x8001, allow_mic=allow_mic))
+    def expect_key(self, code, *, allow_mic=False, long_press=False):
+        for down in ((True,) if long_press else (True, False)):
+            event = decode_key(self.expect(INPUT, 0x8001, allow_mic=allow_mic), self.keys, long_press=long_press)
             _require(event == (code, down), f"Expected key {(code, down)}, received {event}")
 
     def start_media(self, channel):

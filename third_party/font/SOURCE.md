@@ -12,3 +12,5 @@ The project builds from the checked-in masks. Regeneration uses Python 3 and Pil
 ```sh
 python3 third_party/font/generate.py /usr/share/fonts/truetype/noto > third_party/font/glyphs.inc
 ```
+
+The firmware builds from its own copy of the masks. When updating both dashboards, copy the regenerated `third_party/font/glyphs.inc` to `../medianav-firmware/third_party/font/glyphs.inc` and run `make test test-firmware` from the lab root.

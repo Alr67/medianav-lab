@@ -1,0 +1,102 @@
+--- a/medianav.c
++++ b/medianav.c
+@@ -24,6 +24,8 @@
+ #include "touch.h"
+ #include "dma.h"
+ #include "uart.h"
++#include "phone.h"
++#include "chardev/char-fe.h"
+ 
+ #define RAM_SIZE (256 * MiB)
+ #define IMAGE_OFFSET 0x00100000
+@@ -61,7 +63,8 @@
+     uint32_t uart[3][11], enable[3], scratch[2], counter;
+     Counter rtc, toy;
+     uint32_t clocks[3], psc[4][9];
+-    QEMUTimer *frame;
++    QEMUTimer *frame, *bcsp_timer;
++    bool bcsp_timeout;
+     uint32_t lcd[0x900 / 4];
+     uint32_t tx[8];
+     unsigned tx_count;
+@@ -321,6 +324,12 @@
+             medianav_uart_read(s->uart1, addr & 4095, &data)) {
+             return data;
+         }
++        if (addr == UART + 0xc && s->bcsp_timeout) {
++            s->bcsp_timeout = false;
++            level_irq(s, 88, 0);
++            fprintf(stderr, "CTLAB bcsp_rx_idle_seen\n");
++            return 0xcc;
++        }
+         if (addr >= UART && addr < UART + 0x1000 &&
+             medianav_uart_read(s->uart0, addr & 4095, &data)) {
+             return data;
+@@ -687,6 +696,45 @@
+     cpu_set_pc(CPU(s->cpu), ENTRY);
+ }
+ 
++static int phone_can_read(void *opaque)
++{
++    return 1;
++}
++
++static void phone_input(void *opaque, const uint8_t *buf, int size)
++{
++    for (int i = 0; i < size; ++i) {
++        phone_control(buf[i]);
++    }
++}
++
++static void bcsp_rx(void *opaque)
++{
++    Lab *s = opaque;
++    unsigned ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
++    phone_tick(ms);
++    uint8_t bytes[384];
++    size_t n = controller_reply(bytes, sizeof(bytes));
++    uint32_t enabled, line, divisor, interrupts;
++    medianav_uart_read(s->uart0, 0x100, &enabled);
++    medianav_uart_read(s->uart0, 0x14, &line);
++    medianav_uart_read(s->uart0, 0x28, &divisor);
++    medianav_uart_read(s->uart0, 0x08, &interrupts);
++    size_t written = 0;
++    if (n && !s->bcsp_timeout && enabled == 3 && line == 0x1b &&
++        (divisor == 0x47 || divisor == 3) && (interrupts & 1)) {
++        written = controller_dma_receive(s->dma, bytes, n);
++        if (written) {
++            controller_reply_delivered(written);
++            fprintf(stderr, "CTLAB bcsp_rx_dma length=%zu\n", written);
++            /* shortcut: coalesce bytes into a read-to-clear idle interrupt for link startup. */
++            s->bcsp_timeout = true;
++            level_irq(s, 88, 1);
++        }
++    }
++    timer_mod_ns(s->bcsp_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
++}
++
+ static void lab_init(MachineState *ms)
+ {
+     Lab *s = MEDIANAV_MACHINE(ms);
+@@ -707,6 +755,7 @@
+     s->uart3 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 27), NULL);
+     s->uart1 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 17), "micom");
+     s->uart0 = medianav_uart_init(qemu_allocate_irq(level_irq, s, 88), NULL);
++    s->bcsp_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bcsp_rx, s);
+     s->gps = medianav_gps_init(s->uart3);
+     medianav_gps_enable(s->gps, s->gps_sim);
+     init_usb(s);
+@@ -719,6 +768,13 @@
+     s->storage = medianav_storage_init(qemu_allocate_irq(level_irq, s, 89));
+     s->dma = medianav_dma_init(ms->ram, s->storage, qemu_allocate_irq(level_irq, s, 75),
+                                s->mic_tone);
++    Chardev *control = qemu_chr_find("bt-control");
++    if (control) {
++        static CharFrontend input;
++        qemu_chr_fe_init(&input, control, &error_fatal);
++        qemu_chr_fe_set_handlers(&input, phone_can_read, phone_input, NULL, NULL, s, NULL, true);
++    }
++    bcsp_rx(s);
+     /* Second DDR bank includes the LCD, ITE, GP, MAE and EXT pools. */
+     memory_region_init_ram(&s->media, NULL, "medianav.media",
+                            256 * MiB, &error_fatal);
