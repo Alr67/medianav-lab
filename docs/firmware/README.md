@@ -1,6 +1,6 @@
 # Media Nav firmware in the lab
 
-Try the French touchscreen dashboard from [MediaNav Firmware](https://github.com/guilhem/medianav-firmware) for Media Nav Evolution 9.1.3 on a PC. The lab holds its documentation, tests and emulation. The firmware repository holds the code that produces the overlay.
+Try the multilingual touchscreen dashboard from [MediaNav Firmware](https://github.com/guilhem/medianav-firmware) for Media Nav Evolution 9.1.3 on a PC. The lab holds its documentation, tests and emulation. The firmware repository holds the code that produces the overlay.
 
 **Emulator only.** Booting the dashboard requires a private Windows CE fixture. The source trees omit LG binaries and receiver credentials. Both [release ZIPs](build.md#build-both-913-packages) include the CE installer and a recoverable public JVC test key. Installation on a vehicle and acceptance by a real phone remain unverified.
 
@@ -25,7 +25,7 @@ The tests cover touch navigation, saved settings, steering keys, radio, trip dis
 
 Run `make screens` in the lab. Open `build/firmware/screens/home-day.ppm` and `home-night.ppm` in an image viewer. The [screen scenarios](../../firmware/tests/screens.c) draw the native 800 × 480 interface with synthetic data. They include long titles, disconnected devices, incoming calls and unavailable readings. The blank centre of the climate banner is reserved for MicomManager.
 
-Both `make screens` and `make test-firmware` check that each page is reachable and that active buttons show feedback while pressed. Touch targets must stay on screen, measure at least 48 × 48 pixels and never overlap. Only `make screens` writes the images, about 100 MB.
+Both `make screens` and `make test-firmware` check navigation, button labels and press feedback in all five languages and both themes. Touch targets must stay on screen, measure at least 48 × 48 pixels and never overlap. Only `make screens` writes the French previews, about 100 MB.
 
 ## Choose your next step
 
@@ -53,6 +53,8 @@ The lab builds its test `AppMain` separately. Use it only with disposable guest 
 
 ## What to try in QEMU
 
+The examples use the default French labels. To change the dashboard language, tap **Réglages** at the bottom right and select **Français**, **English**, **Español**, **Italiano** or **Deutsch** next to the globe. The highlighted language takes effect immediately.
+
 The four tabs stay at the bottom of every active dashboard page. Touch a control to highlight it, then release to confirm. Slide off it to cancel. A call or reverse camera interrupt cancels a held dashboard button. **Veille** shows a dark clock screen while keeping audio on. Tap the clock to return.
 
 - **Android Auto** opens on USB connection. Use **Reprendre** to return to projection or **Relancer** after an interrupted session. Unplugging returns to Radio. Navigation runs only on the phone.
@@ -66,7 +68,7 @@ The four tabs stay at the bottom of every active dashboard page. Touch a control
 
 ![Radio with a simulated RDS station at 103.2 MHz, RadioText and head unit volume controls](radio.png)
 
-![Settings with direct shortcuts for sound, tone, radio, appearance, clock, trip data, Bluetooth and system status](settings.png)
+![Settings in QEMU with French selected and all five language buttons above the eight shortcuts](settings.png)
 
 The dashboard always reports restricted driving until a reliable parked signal is available. See [authentication and driving state](build.md#phone-authentication-and-driving-state).
 

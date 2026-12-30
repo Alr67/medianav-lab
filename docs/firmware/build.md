@@ -179,13 +179,15 @@ From the lab root with the same private fixture, run
 make test-preferences IMAGE="$IMAGE" SIM="$SIM"
 ```
 
-In the lab build, `qemu-preferences.lab` enables saving the theme, clock format, local minute offset and phone gain including mute. **Réglages → Apparence** controls the day and night themes. **Réglages → Horloge** changes display time only. The system clock used for certificate checks stays untouched. The public overlay keeps these choices for the session.
+In the lab build, `qemu-preferences.lab` enables saving the dashboard language, theme, clock format, local minute offset and phone gain including mute. The top row of **Réglages** switches languages. **Réglages → Apparence** controls the day and night themes. **Réglages → Horloge** changes display time only. The system clock used for certificate checks stays untouched. The public overlay keeps these choices for the session.
 
 ![Clock settings in QEMU with a 61-minute local offset and 12-hour display](clock.png)
 
-The [test](../../firmware/tests/preferences.py) changes the controls on screen, restarts the guest from a clone of its disposable disk and compares the UI and initial phone gain. It then truncates the latest record on the clone and checks that a third boot recovers the previous one. Look for `PASS: cold restart`. QEMU keeps `snapshot=on` throughout. The test needs GNU cp and QMP block backup support.
+The [test](../../firmware/tests/preferences.py) selects **Deutsch**, changes the theme, phone gain and clock, then restarts the guest from a clone of its disposable disk. It compares the German settings screen and initial phone gain. It then truncates the latest record on the clone and checks that a third boot recovers the previous one. Look for `PASS: cold restart`. QEMU keeps `snapshot=on` throughout. The test needs GNU cp and QMP block backup support.
 
 AppMain waits 1.5 seconds after the last change or saves on normal close. It alternates between `prefs.a` and `prefs.b` under `\Storage Card2\MediaNavFirmware`, flushes and checks the written bytes. Each 16-byte record contains the format tag, a wrapping sequence, the local values and CRC32. Invalid records are ignored. A failed write leaves the settings usable for the session and shows **Réglages non enregistrés**. An interruption can lose the latest change. Both records depend on the same FAT volume.
+
+The high four bits of byte 7 store the language. Older records select French and keep their original clock format. Older firmware ignores records saved in another language and may load earlier settings or defaults after a downgrade.
 
 The [host storage test](../../firmware/tests/preferences_wince.c) runs with `make test-firmware`. It checks that an unreadable slot blocks writes, that the sequence wraps correctly and that undoing a change after a write, flush, close or readback failure saves the restored value.
 

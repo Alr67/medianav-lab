@@ -17,7 +17,7 @@ static void channel(int band, unsigned khz, const char *label)
     assert(a.station.khz == (label ? khz : 0));
     if (label) {
         char text[RADIO_LABEL];
-        radio_frequency(text, khz);
+        radio_frequency(text, khz, ',');
         assert(!strcmp(text, label));
     }
 }
@@ -52,6 +52,9 @@ static void mapping(void)
     assert(a.setting[AUTO_VOLUME] == -1 && a.setting[FADER] == -1 && a.setting[BALANCE] == -1);
     assert(a.setting[BASS] == 128 && a.setting[RDS] == 1 && a.setting[REGIONAL] == -1);
     channel(0, 107950, "FM 107,95");
+    char english[RADIO_LABEL];
+    radio_frequency(english, 107950, '.');
+    assert(!strcmp(english, "FM 107.95"));
     channel(0, 108000, "FM 108,0");
     channel(0, 87450, NULL);
     channel(0, 108050, NULL);
