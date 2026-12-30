@@ -68,6 +68,8 @@ def run(image, sim, directory):
                     raise RuntimeError(f"Changed {name} after reboot")
 
             tap(vm, 680, 424)
+            if expected == -1:
+                tap(vm, 719, 114)  # Deutsch
             tap(vm, 686, 159)
             if expected == -1:
                 tap(vm, 400, 203)  # Day, even with no light input.
@@ -78,6 +80,7 @@ def run(image, sim, directory):
                 tap(vm, 700, 310)
                 wait_uart(log, b"LAB projection mix=0 volume=7", vm=vm)
             tap(vm, 680, 424)
+            compare("language", 88, 383)
             tap(vm, 113, 309)
             if expected == -1:
                 for y in (178, 260, 342):  # 12 hours and a 61-minute display offset.
@@ -124,7 +127,7 @@ def run(image, sim, directory):
         path = f"::/MediaNavFirmware/prefs.{slot}"
         dest = directory / slot
         appmain.emmc.tool(disk, "mcopy", "-i", partition, path, dest)
-        body = struct.pack("<3sBHBBHBB", b"MNP", 1, sequence, 1, sequence, sequence * 61,
+        body = struct.pack("<3sBHBBHBB", b"MNP", 1, sequence, 1, 0x40 | sequence, sequence * 61,
                            6 + sequence, 6 + sequence)
         if dest.read_bytes() != body + struct.pack("<I", zlib.crc32(body)):
             raise RuntimeError(f"Unexpected preference bytes in slot {slot}")
@@ -132,7 +135,7 @@ def run(image, sim, directory):
     appmain.emmc.tool(disk, "mcopy", "-o", "-i", partition, "-", "::/MediaNavFirmware/prefs.b",
                       data=b"MNP\x01\x01")
     boot(0)
-    print("PASS: cold restart, phone gain, theme, clock, coalesced writes and torn-record recovery")
+    print("PASS: cold restart, phone gain, language, theme, clock, coalesced writes and torn-record recovery")
 
 
 if __name__ == "__main__":

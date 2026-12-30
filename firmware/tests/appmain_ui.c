@@ -623,6 +623,52 @@ static void check_mix(void)
     assert(lab_standby() && !lab_silent());
 }
 
+static void check_languages(void)
+{
+    static const char *const names[] = {"Français", "English", "Español", "Italiano", "Deutsch"};
+    static const char *const settings[] = {"Réglages", "Settings", "Ajustes", "Impostazioni", "Einstellungen"};
+    lab_reset();
+    assert(ui.language == LANG_FR);
+    tap(680, 424, LAB_NONE, 0);
+    assert(lab_press(347, 114) && lab_move(471, 114));
+    lab_release(347, 114);
+    assert(ui.language == LANG_FR);
+    for (int i = 1; i <= LANG_COUNT; ++i) {
+        enum Language lang = i % LANG_COUNT;
+        snapshot();
+        tap(223 + lang * 124, 114, LAB_NONE, 0);
+        assert(ui.language == lang && ui.page == SETTINGS && changed());
+        assert(!strcmp(label(SETTINGS), settings[lang]));
+        assert(decimal_separator() == (lang == LANG_EN ? '.' : ','));
+        for (int id = T_NONE + 1; id < T_COUNT; ++id)
+            assert(tr(id) && *tr(id));
+        LabControl c;
+        int choices = 0;
+        for (int j = 0; lab_control(j, &c); ++j) {
+            if (c.bounds.y == 88) {
+                assert(choices < LANG_COUNT && !strcmp(c.label, names[choices]));
+                assert(c.selected == (choices == (int)lang));
+                ++choices;
+            }
+        }
+        assert(choices == LANG_COUNT);
+    }
+
+    /* Exercise every clock/language byte with a matching CRC, including reserved bits. */
+    for (int flags = 0; flags < 256; ++flags) {
+        ui.language = flags >> 4;
+        ui.twelve = flags & 15;
+        Preferences saved = preferences_capture(5);
+        assert(saved.bytes[7] == flags);
+        lab_reset();
+        int valid = (flags >> 4) < LANG_COUNT && (flags & 15) <= 1;
+        assert(preferences_sequence(&saved) == (valid ? 5 : -1));
+        preferences_restore(&saved);
+        assert((int)ui.language == (valid ? flags >> 4 : LANG_FR));
+        assert(ui.twelve == (valid ? flags & 1 : 0));
+    }
+}
+
 static void check_preferences(void)
 {
     lab_reset();
@@ -719,6 +765,7 @@ int main(void)
     check_calls_and_music();
     check_media_shortcuts();
     check_mix();
+    check_languages();
     check_preferences();
     check_vehicle();
     return 0;

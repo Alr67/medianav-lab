@@ -147,6 +147,7 @@ static const struct Screen {
     {"call-outgoing", HOME, dialing},
     {"call-active", HOME, active},
     {"settings", SETTINGS, 0},
+    {"settings-unsaved", SETTINGS, save_error},
     {"settings-sound", SOUND, 0},
     {"settings-tone", TONE, 0},
     {"settings-radio-options", OPTIONS, 0},
@@ -172,6 +173,11 @@ static void check_layout(const char *name)
         LabRect r = a.bounds;
         int ok = a.label && a.label[0] && r.x >= 0 && r.y >= 0 && r.width >= 48 && r.height >= 48 &&
                  r.x + r.width <= LAB_WIDTH && r.y + r.height <= LAB_HEIGHT;
+        /* Only station names and track titles may need an ellipsis. */
+        int metadata = (ui.page == TRACKS || ui.page == STATIONS || ui.page == PRESETS) &&
+                       r.y >= 150 && r.y < 395;
+        if (ok && !metadata)
+            ok = text_width(BUTTON, a.label) <= r.width - 16;
         for (int i = 0; ok && i < count; ++i) {
             lab_control(i, &b);
             LabRect o = b.bounds;
@@ -179,8 +185,8 @@ static void check_layout(const char *name)
                  r.y + r.height <= o.y || o.y + o.height <= r.y;
         }
         if (!ok)
-            fprintf(stderr, "%s: bad control %d \"%s\" at %d,%d %dx%d\n",
-                    name, count, a.label, r.x, r.y, r.width, r.height);
+            fprintf(stderr, "%s (language %d): bad control %d \"%s\" at %d,%d %dx%d\n",
+                    name, ui.language, count, a.label, r.x, r.y, r.width, r.height);
         assert(ok);
     }
     /* Only the manager's standby may leave nothing to touch. */
@@ -204,13 +210,14 @@ static unsigned check_navigation(const char *name)
             }
         }
         assert(ui.page == saved.page);
+        int back = ui.press.action == GO && !strcmp(c.label, tr(T_BACK));
         lab_release(x, y);
         assert((unsigned)ui.page <= SENSORS);
         check_layout(name);
         if (!saved.dark) {
             if (i < TABS)
                 assert((int)ui.page == i);
-            if (!strcmp(c.label, "Retour"))
+            if (back)
                 assert(ui.page != saved.page);
         }
         reached |= 1u << ui.page;
@@ -243,7 +250,7 @@ static void write_ppm(const char *directory, const char *name, const char *theme
 int main(int argc, char **argv)
 {
     static const char *const themes[] = {"day", "night"};
-    unsigned reached = 0;
+    unsigned reached[LANG_COUNT] = {0};
     for (unsigned i = 0; i < sizeof screens / sizeof *screens; ++i) {
         const struct Screen *s = screens + i;
         for (int theme = 0; theme < 2; ++theme) {
@@ -253,14 +260,18 @@ int main(int argc, char **argv)
             if (s->page != HOME)
                 ui.page = s->page;
             ui.theme = theme + 1;
-            check_layout(s->name);
-            lab_draw(pixels);
-            reached |= check_navigation(s->name);
-            if (argc > 1)
-                write_ppm(argv[1], s->name, themes[theme]);
+            for (enum Language lang = LANG_FR; lang < LANG_COUNT; ++lang) {
+                ui.language = lang;
+                check_layout(s->name);
+                lab_draw(pixels);
+                reached[lang] |= check_navigation(s->name);
+                if (argc > 1 && lang == LANG_FR)
+                    write_ppm(argv[1], s->name, themes[theme]);
+            }
         }
     }
     /* Every page, including calls, is reachable by touch from some screen. */
-    assert(reached == (1u << (SENSORS + 1)) - 1);
+    for (int i = 0; i < LANG_COUNT; ++i)
+        assert(reached[i] == (1u << (SENSORS + 1)) - 1);
     return 0;
 }
