@@ -152,22 +152,13 @@ A 36-second reverse on the passive fixture exposed this sequence. The camera sta
 
 ## Build both 9.1.3 packages
 
-The preview source pair builds two ZIPs for emulator testing. Both carry the same `Update.exe` and `RestoreLG.exe`. See the [preview tests](#test-the-temporary-preview) before using a package. The destinations below describe what the release workflow publishes.
+Update and Full are local emulator fixtures only. The release workflow needs read access to the compiler package. It builds and verifies disposable installation and restore kits. The [distribution process](https://github.com/guilhem/medianav-firmware/blob/main/docs/9.1.3-install.md#package-a-release) uses the persistent project key offline.
 
-| Output | Contents | Destination on release |
-| --- | --- | --- |
-| `build/medianav-9.1.3.zip` | `Update.exe` and `RestoreLG.exe` only | Public release with SHA-256 checksum |
-| `private/medianav-9.1.3-full.zip` | Preview, stock system and separate `Lab/` payload | Public release and [GitHub Packages](https://github.com/users/guilhem/packages/container/package/medianav-system) under `full-9.1.3-<commit SHA>` |
-
-For just the preview ZIP, run `make installer` in a fresh firmware checkout with the toolchain, SDK and BearSSL prepared. The target name is historical. Local `make bundles` checks both ZIPs. The release workflow also generates a combined `SHA256SUMS` file. The [first alpha](https://github.com/guilhem/medianav-firmware/releases/tag/v0.1.0-alpha.1) uses the same filenames for older programs. Never use either archive as an `upgrade.lgu` or a vehicle backup.
-
-The [GHCR package](https://github.com/users/guilhem/packages/container/package/medianav-system) also stores the original system as one gzip-compressed tar layer tagged `stock-9.1.3`. The workflow retrieves the layer by digest and verifies it before extraction. It checks the contents again before packaging. The original input archives stay out of Git and release assets.
-
-In the package settings, grant `guilhem/medianav-firmware` **Write** under **Manage Actions access** for the workflow token. Review [GitHub's package access rules](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility) before granting a public repository access, including possible fork access. Keep the release job in the protected `firmware-release` environment. A manual run on `main` builds and verifies both ZIPs without uploading either one.
+For the local preview ZIP, use `make installer`. For both local test archives, use `make bundles`. Keep `build/medianav-9.1.3.zip` and `private/medianav-9.1.3-full.zip` out of releases. See the [preview tests](#test-the-temporary-preview).
 
 ### Local rehearsal
 
-Start in a fresh firmware checkout without `build/` or `private/stock/`. Install only the host tools listed above, Python with the [packaging dependencies](#package-a-private-receiver-identity) and ORAS 1.5.0. Authenticate ORAS with read access to GHCR. Set `LAB` to the lab checkout. Skip the earlier manual toolchain setup. The first script verifies both the stock system and the archived compiler by SHA-256. The second downloads the pinned source dependencies and compiles the dashboard and driver. Supply the JVC test identity through the environment for the packaging step.
+Start in a fresh firmware checkout without `build/` or `private/stock/`. Install only the host tools listed above, Python with the [packaging dependencies](#package-a-private-receiver-identity) and ORAS 1.5.0. Authenticate ORAS with read access to GHCR. Set `LAB` to the lab checkout. Skip the earlier manual toolchain setup. The first script verifies both the stock system and the archived compiler by SHA-256. The second downloads the pinned source dependencies and prepares the compiler. Supply the JVC test identity through the environment for the packaging step.
 
 ```sh
 bash tools/release-inputs.sh
