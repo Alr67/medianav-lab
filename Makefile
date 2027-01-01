@@ -338,9 +338,31 @@ test-bluetooth-peer: firmware-fixture
 	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/bluetooth.py "$(IMAGE)" "$(SIM)" "$(QEMU_BLUE)" --peer
 
 KIT ?= $(FIRMWARE)/private/firmware
-.PHONY: test-install test-stock-boot
+.PHONY: test-install test-stock-boot test-permanent test-permanent-host test-stick-install
+# DISK is the untouched synthetic 9.1.3 image. Build the sticks first with "make permanent" in FIRMWARE.
+test-stick-install:
+	PYTHONPATH=tests:rom:firmware/tests $(PYTHON) -B firmware/tests/stick_install.py \
+	    "$(FIRMWARE)/build/permanent" "$(DISK)" "$(SIM)" "$(QEMU_BLUE)"
+
+test-permanent-host:
+	sh firmware/tests/permanent_host.sh "$(FIRMWARE)"
+
+.PHONY: test-ci test-permanent-storage
+test-ci: test test-firmware test-permanent-storage test-permanent-host
+
+test-permanent-storage:
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/permanent_volume.py
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/lg_probe_test.py
+
+test-permanent: check-guest-inputs test-permanent-storage
+	@test -x "$(QEMU_BLUE)" || { echo "Set QEMU_BLUE to a camera-capable UART0 build" >&2; exit 1; }
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/permanent.py "$(FIRMWARE)" "$(KIT)" "$(SIM)" "$(QEMU_BLUE)"
+
 test-install: check-guest-inputs
-	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/install.py "$(IMAGE)" "$(SIM)" "$(KIT)"
+	@test -x "$(QEMU_BLUE)" || { echo "Set QEMU_BLUE to the passive UART0 build" >&2; exit 1; }
+	$(FIRMWARE_MAKE) preview-tests
+	PYTHONPATH=tests:rom $(PYTHON) -B firmware/tests/install.py "$(IMAGE)" "$(SIM)" "$(KIT)" \
+	    "$(FIRMWARE)/build/rt" "$(QEMU_BLUE)"
 
 test-stock-boot:
 	@test -x "$(QEMU_BLUE)" || { echo "Set QEMU_BLUE to the passive UART0 build" >&2; exit 1; }

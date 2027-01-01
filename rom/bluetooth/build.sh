@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: MIT
 # Test the BCSP fixture, then link it into a private copy of QEMU using SIM's existing objects.
 set -eu
-usage='usage: rom/bluetooth/build.sh /path/to/sim /path/to/output [passive|peer]'
+usage='usage: rom/bluetooth/build.sh /path/to/sim /path/to/output [passive|peer|camera|camera-peer]'
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
     echo "$usage" >&2
     exit 2
 fi
 mode=${3:-passive}
 case $mode in
-    passive|peer) ;;
+    passive|peer|camera|camera-peer) ;;
     *) echo "$usage" >&2; exit 2 ;;
 esac
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,22 +18,26 @@ mkdir -p "$2"
 scratch=$(realpath "$2")
 sh "$here/test.sh"
 cp "$sim/rom/medianav.c" "$sim/rom/dma.c" "$scratch/"
+if [ "$mode" = camera ] || [ "$mode" = camera-peer ]; then
+    cp "$sim/rom/display.c" "$scratch/"
+    patch --batch -d "$scratch" -p2 < "$here/../camera/camera.patch"
+fi
 patch --batch -d "$scratch" -p1 < "$here/uart0.patch"
 patch --batch -d "$scratch" -p1 < "$here/dma-tx.patch"
-if [ "$mode" = peer ]; then
+if [ "$mode" = peer ] || [ "$mode" = camera-peer ]; then
     patch --batch -d "$scratch" -p1 < "$here/peer-medianav.patch"
     patch --batch -d "$scratch" -p1 < "$here/peer-dma.patch"
 fi
 . "$sim/env.sh"
 cd "$sim/build/qemu"
-python3 - "$scratch" "$sim" "$here" <<'PY'
+python3 - "$scratch" "$sim" "$here" "$mode" <<'PY'
 import json
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 
-scratch, sim, here = map(Path, sys.argv[1:])
+scratch, sim, here = map(Path, sys.argv[1:4])
 board = scratch / 'medianav.c'
 dma = scratch / 'dma.c'
 text = board.read_text()
@@ -59,7 +63,8 @@ dma.write_text(text)
 lines = subprocess.check_output(['ninja', '-t', 'commands', 'qemu-system-mipsel'], text=True).splitlines()
 objects = {}
 extra = ("trace", "hci", "phone", "hf", "media", "sco")
-for unit in ("medianav", "dma", *extra):
+display = ("display",) if sys.argv[4] in ("camera", "camera-peer") else ()
+for unit in ("medianav", "dma", *display, *extra):
     base = 'dma' if unit in extra else unit
     cc = shlex.split(next(line for line in lines if line.rstrip("'").endswith(f'hw/mips/{base}.c')))
     old_obj = cc[cc.index('-o') + 1]

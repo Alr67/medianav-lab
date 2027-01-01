@@ -31,7 +31,9 @@ A software update (`.lgu`), a CE image (`NK.bin`) and a raw storage image are di
 
 ### What the original launcher needs
 
-On the synthetic eMMC, ULC first ran a diagnostic program placed at `\Storage Card\System\UpgradeManager.exe`. The process reported its own path through the CE API. With only diagnostic programs named `AppMain.exe` and `MicomManager.exe`, ULC logged `Launching failed [0x00000002]`. Adding a zero-byte `UpgradeManager.exe` changed the error to `0x00000570`. No second launch was observed within 30 seconds of boot when the diagnostic program returned. The original manager's behaviour remains unknown.
+In the earlier test with the kernel identified above, ULC ran a diagnostic program placed at `\Storage Card\System\UpgradeManager.exe` on synthetic eMMC. The process reported its own path through the CE API. With only diagnostic programs named `AppMain.exe` and `MicomManager.exe`, ULC logged `Launching failed [0x00000002]`. Adding a zero-byte `UpgradeManager.exe` changed the error to `0x00000570`. No second launch was observed within 30 seconds of boot when the diagnostic program returned.
+
+The [9.1.3 recovery study](recovery.md#eleven-windows-ce-boots) used a different, identified kernel and the original LG programs. The same two launcher errors appeared with the updater missing or empty. With a working updater, LG retried a failed manager launch. A missing dashboard could still leave a black screen with the manager running.
 
 For an authorized raw backup, inspect a **private copy** with `sfdisk --json private/emmc.img`. On each FAT partition, multiply the starting sector by the reported sector size and use that byte offset with mtools. For example, the lab partition starts at sector 2048 with 512-byte sectors.
 

@@ -2,7 +2,9 @@
 
 Try the multilingual touchscreen dashboard from [MediaNav Firmware](https://github.com/guilhem/medianav-firmware) for Media Nav Evolution 9.1.3 on a PC. The lab holds its documentation, tests and emulation. The firmware repository holds the code that produces the overlay.
 
-**Emulator only.** Booting the dashboard requires a private Windows CE fixture. The source trees omit LG binaries and receiver credentials. Both [release ZIPs](build.md#build-both-913-packages) include the CE installer and a recoverable public JVC test key. Installation on a vehicle and acceptance by a real phone remain unverified.
+**Emulator only.** Booting the dashboard requires a private Windows CE fixture. The source trees omit LG binaries and receiver credentials. Both [local preview packages](build.md#build-both-913-packages) include `Update.exe` and `RestoreLG.exe`. The first opens a temporary window beside LG. The second asks it to close and checks five files. Neither installs or repairs files. Full also contains the separate lab dashboard and a recoverable public JVC test key.
+
+Keep both ZIPs off the vehicle. The published alpha uses the same filenames. An interruption can leave a black screen, and [Restore can damage the Windows CE file on a corrupted volume](../rollback.md). Read [what the original LG software can recover](../recovery.md) before interpreting a successful boot.
 
 ![Home with FM radio, Android Auto and the vehicle shortcut showing ignition, lights and outside temperature](dashboard.png)
 
@@ -34,6 +36,7 @@ Both `make screens` and `make test-firmware` check navigation, button labels and
 | Build the public overlay | Firmware root | `make overlay` | [Toolchain and build](build.md) |
 | Add your receiver identity | Firmware root | `make private-overlay` | [Private packaging](build.md#package-a-private-receiver-identity) |
 | Check private packaging | Lab root | `make test-private-overlay` | [Private packaging](build.md#package-a-private-receiver-identity) |
+| Test a return to the running LG session | Lab root | `make test-install IMAGE=... SIM=... QEMU_BLUE=...` | [Preview tests](build.md#test-the-temporary-preview) |
 | Boot the dashboard | Lab root | `make test-firmware-appmain IMAGE=... SIM=...` | [QEMU](build.md#boot-in-qemu) |
 | Restore settings across cold boots | Lab root | `make test-preferences IMAGE=... SIM=...` | [Settings](build.md#restore-dashboard-settings) |
 | Test the climate banner and steering keys | Lab root | `make test-climate IMAGE=... SIM=...` | [Manager events](build.md#check-the-climate-banner-and-steering-keys) |

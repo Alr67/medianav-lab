@@ -77,9 +77,9 @@ def rtc(vm):
     return int(value.split()[-1], 16)
 
 
-def wait_ticks(vm, ticks):
+def wait_ticks(vm, ticks, *, timeout=5):
     start = rtc(vm)
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + timeout
     while (rtc(vm) - start) & 0xFFFFFFFF < ticks:
         if time.monotonic() >= deadline:
             raise TimeoutError("Guest RTC did not advance enough")

@@ -211,7 +211,11 @@ static unsigned check_navigation(const char *name)
         }
         assert(ui.page == saved.page);
         int back = ui.press.action == GO && !strcmp(c.label, tr(T_BACK));
-        lab_release(x, y);
+        LabRequest request = lab_release(x, y);
+        if (!strcmp(c.label, "LG")) {
+            assert(request.kind == LAB_QUIT);
+            assert(!ui.banner || c.bounds.x >= 690);
+        }
         assert((unsigned)ui.page <= SENSORS);
         check_layout(name);
         if (!saved.dark) {
@@ -249,6 +253,14 @@ static void write_ppm(const char *directory, const char *name, const char *theme
 
 int main(int argc, char **argv)
 {
+#ifdef MEDIANAV_PREVIEW
+    base();
+    for (int visible = 0; visible <= 1; ++visible) {
+        lab_set_banner(visible);
+        assert(lab_press(740, 44));
+        assert(lab_release(740, 44).kind == LAB_QUIT);
+    }
+#endif
     static const char *const themes[] = {"day", "night"};
     unsigned reached[LANG_COUNT] = {0};
     for (unsigned i = 0; i < sizeof screens / sizeof *screens; ++i) {

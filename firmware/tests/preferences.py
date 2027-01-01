@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Cold boots on the same freshly generated test eMMC, including a torn record."""
-from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import time
-from unittest.mock import patch
 import zlib
+from pathlib import Path
+from unittest.mock import patch
 
 import appmain
 import tuner
@@ -17,8 +17,11 @@ from boot import capture, rpc, tap, wait_ticks, wait_uart
 def checkpoint(vm, disk, target):
     """Keep snapshot=on. Copy only the guest's changed clusters to a disposable clone."""
     rpc(vm, "stop")
-    (drive,) = rpc(vm, "query-block")
+    # A power cut can leave the read-only USB stick attached. Snapshot only
+    # the system disk, including all of LG's writes on the other volumes.
+    (drive,) = (d for d in rpc(vm, "query-block") if d["device"] == "sd0")
     subprocess.run(["cp", "--sparse=always", disk, target], check=True, timeout=60)
+    target.chmod(0o600)
     rpc(vm, "blockdev-add", driver="raw", file={"driver": "file", "filename": str(target)},
         **{"node-name": "restart"})
     rpc(vm, "blockdev-backup", device=drive["device"], target="restart", sync="top",

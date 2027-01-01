@@ -22,12 +22,14 @@ Run the offline model tests with a C11 compiler from the lab root. They need no 
 sh rom/bluetooth/test.sh
 ```
 
-The tests cover wire framing, CRC rejection, controller commands, a mismatched PIN, channel setup and the AT dialogue. Both builds run the same checks before linking. Follow the [boot guide](../../docs/firmware/build.md#test-the-original-bluetooth-service) to test the dashboard with the stock service.
+The tests cover wire framing, CRC rejection, controller commands, a mismatched PIN, channel setup and the AT dialogue. All modes run the same checks before linking. Follow the [boot guide](../../docs/firmware/build.md#test-the-original-bluetooth-service) to test the dashboard with the stock service.
 
 | Build mode | Guest behavior |
 | --- | --- |
 | `passive` (default) | UART0 transmits to a sink. Blue starts but cannot initialize its controller. |
 | `peer` | Blue configures a simulated controller. The offline phone initiates a connection when the user makes the receiver discoverable. |
+| `camera` | Passive UART0 with the rear camera fixture. Blue can restart and take the foreground. |
+| `camera-peer` | The rear camera fixture with the simulated Bluetooth controller. |
 
 ## How to read the trace
 

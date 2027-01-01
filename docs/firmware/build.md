@@ -69,45 +69,97 @@ Use a fresh workspace for each run. The step checks the public checksums, certif
 
 **Treat the entire private overlay as a secret.** Anyone who can read the image can recover the key. Use a protected delivery channel and destroy the disposable workspace after use. Never run this step on untrusted pull requests or include the private output in logs, caches, public artifacts or releases. Publish only the public files listed above. To rotate the identity, replace the secret and rebuild in a fresh workspace.
 
-## Assemble a private 9.1.3 installation kit
+## Test the temporary preview
 
-From the firmware root, point `STOCK` at a local extracted 9.1.3 update directory containing `Storage Card/NK.bin` and `Storage Card/System/`. Use the toolchain above. Start with a fresh output directory and leave `MEDIANAV_UNIT_PEM` unset for the emulator checks.
+For updates after a launcher has already been provisioned in QEMU, see the [permanent dashboard tests](permanent.md). The two ZIPs below contain the preview only as their update mechanism.
+
+**Use disposable QEMU disks only.** The published alpha `v0.1.0-alpha.1` contains `Install.exe` and `Restore.exe`, which rename the original LG executable on FAT. Losing power between two directory updates could leave no launchable `AppMain.exe` or two names sharing one cluster chain. Do not run these tools, remove apparent duplicates or copy a system tree over an affected unit. The preview leaves existing files alone and cannot repair that state.
+
+The [rollback study](../rollback.md) also found that the released Restore program could report success while freeing part of the Windows CE file on a simulated damaged volume. Starting QEMU with a separately supplied kernel can hide this loss.
+
+Check the source pair first. The preview uses `platform/wince/session.c` in the firmware tree and [preview_boot.c](../../firmware/tests/preview_boot.c) in the lab. Earlier revisions use the same ZIP names and the same `test-install` target for different programs. Stop if the sources or contents differ. See [the original LG recovery paths](../recovery.md) for what happens when the OS starts without its dashboard.
+
+From the firmware root, point `STOCK` at a local extracted 9.1.3 update containing `Storage Card/NK.bin` and `Storage Card/System/`. Use the toolchain above, a fresh output directory and no `MEDIANAV_UNIT_PEM` for the first run.
 
 ```sh
 make firmware STOCK="$STOCK"
 ```
 
-The builder checks the names and SHA-256 contents of all 6,773 original files before and after copying. It refuses to overwrite an existing `private/firmware/`. The resulting private kit contains the following items.
+The builder verifies the paths and SHA-256 contents of all 6,773 stock files before and after copying. It refuses to overwrite an existing `private/firmware/`. Keep the whole directory private.
 
 | Item | Purpose |
 | --- | --- |
-| `Storage Card/` | Complete system tree with the original kernel, managers and Bluetooth service. The new dashboard enables audio, Bluetooth and preferences. The original interface is saved as `System/AppMain.lg`. |
-| `Install.exe` | Standalone MIPS Windows CE installer. Requires a maintenance environment with AppMain stopped. Checks the version, kernel, original application and managers, refuses collisions and asks for confirmation before writing. |
-| `Restore.exe` | Matching recovery program. Verifies the LG backup and accepts a missing AppMain or this kit's dashboard. Restores the original, removes matching payload files and can resume interrupted cleanup while the staged dashboard is intact. |
+| `Storage Card/` | Unchanged stock system with LG at `System/AppMain.exe`. No automatic start of the preview. |
+| `Update.exe` | Opens the preview from the virtual USB file. Reads radio and vehicle data exposed in shared memory. The **LG** button closes it. |
+| `RestoreLG.exe` | Requests closure of this build’s preview and reports whether five LG files match. It cannot reinstall LG or repair files. |
+| `Lab/` | Full dashboard, driver, trust root and optional receiver credentials. Only the separate full-dashboard boot test overlays these files on a disposable disk. |
 
-If supplied through the environment, the same private receiver bundle as above is validated and included in both the system tree and `Install.exe`. Keep the whole kit private. Without that identity the dashboard runs with Android Auto unavailable. The public overlay stays separate.
-
-Run the checks from the lab root with the private simulator, the CE image and the passive UART0 QEMU build. The same checks accept a kit with or without a receiver identity. With an identity they require both files, Google root selection and a ready USB receiver.
+Run these checks from the lab root. Use the [private simulator and probe](../appmain.md#reproduce-the-boot), mtools, sfdisk, cmp and the same compiler and dependencies as the firmware build. The `camera` mode supplies a camera and leaves the Bluetooth controller unresponsive. The `camera-peer` mode supplies both a camera and a simulated Bluetooth controller. Run both to cover the LG service restarting and the controller responding. The [passive UART0 build](#test-the-original-bluetooth-service) alone skips the camera cases.
 
 ```sh
-make test-install IMAGE="$STOCK/Storage Card/NK.bin" SIM="$SIM"
+sh rom/bluetooth/build.sh "$SIM" "$PWD/build/preview-qemu" camera
+QEMU_BLUE="$PWD/build/preview-qemu/qemu-system-mipsel"
+make test-install IMAGE="$STOCK/Storage Card/NK.bin" SIM="$SIM" QEMU_BLUE="$QEMU_BLUE"
 make test-stock-boot SIM="$SIM" QEMU_BLUE="$QEMU_BLUE"
+
+sh rom/bluetooth/build.sh "$SIM" "$PWD/build/preview-peer" camera-peer
+make test-install IMAGE="$STOCK/Storage Card/NK.bin" SIM="$SIM" \
+    QEMU_BLUE="$PWD/build/preview-peer/qemu-system-mipsel"
 ```
 
-[Installer checks](../../firmware/tests/install.py) launch the two programs in place of UpgradeManager on disposable disks only. They compare the card after version refusal, cancellation, installation, repeat installation, restoration and two interrupted rename or cleanup sequences. [Stock boot](../../firmware/tests/stock_boot.py) checks the entire assembled tree against the original, then boots its actual kernel and launch chain with a simulated MICOM. The other storage partitions are empty in this test.
+The [preview test](../../firmware/tests/install.py) selects Explorer through a QEMU RAM flag. A [test helper](../../firmware/tests/preview_boot.c) copies only itself and the private manager probe to `\Temp`. The harness disconnects the virtual stick during LG startup, waits for Home, then remounts it. Both ZIP programs run directly from the stick. The desktop and the probe provide lab access that has never been established on the vehicle. Cold boots use the original startup sequence.
 
-**Hardware deployment remains unverified.** This kit does not contain a USB `upgrade.lgu`, bootloader update, MICOM firmware or a complete device backup. The two file renames are not atomic together. A power loss can require independent access to CE recovery, and a partial staging write can require manual cleanup. Verify the unit version, a separate backup and a recovery path independent of AppMain before any physical deployment. The emulator's replacement of UpgradeManager is a test fixture only.
+[Stock boot](../../firmware/tests/stock_boot.py) checks the kit against the stock tree and the local executables, boots LG, taps Settings and returns home. A second boot uses the lab payload on a disposable copy. It requires the manager watchdog, Bluetooth listener and, when an identity is present, Google root selection and a ready USB receiver.
+
+### What happens on failure
+
+1. **Before opening**, the launcher checks its own file, the visible LG window and process path, and the original version file, LG application, kernel, MicomManager and Blue. It refuses old application names, driver or credential files, a second session and a visible camera window. The prompt defaults to **No**. The child checks the stock files again after approval.
+2. **From the USB file**, one process supervises a second instance of the same executable. Neither creates a temporary program or replaces a startup file. Both check an appended SHA-256 digest. The check detects a damaged copy when the checker can still run. It cannot authenticate an executable or make damaged code safe to load. The build marks code, read-only data and writable data as nonpageable to reduce reliance on removable storage. Keep the stick connected.
+3. **While running**, the session starts with an eight-second startup budget and a confirmation deadline 15 seconds from session creation. After approval, the first completed paint has eight seconds. Consecutive paints may be at most three seconds apart. The session requests a stop at 30 seconds including the prompt. The launcher checks the source path, the LG window and camera visibility. A separate thread in the child checks the time limits and the launcher even if the UI stalls.
+4. **On exit or freeze**, the launcher may terminate only its own child through the handle obtained at creation. The child can stop itself on loss of its supervisor. The launcher checks for process exit and yields to the camera or checks the LG foreground process. **LG** or **Réglages → Système → Quitter** requests a normal return. A foreground window alone cannot prove touch input works.
+5. **When `RestoreLG.exe` runs**, it checks its own file and requests a stop through a shared memory object tied to the matching build. It polls for acknowledgement up to 80 times with 50 ms sleeps. Exit code 0 requires a confirmed stop and five matching files. No session, an unmatched session, no acknowledgement, an old marker or a failed check gives a nonzero result. The file check can stop at the first discrepancy. No result certifies FAT integrity or repairs an alpha installation.
+6. **On a simulated power cut**, the test captures the disk at one of seven points. These cover process creation, the confirmation prompt, the second file check, active display, the stop request, acknowledgement before the file report, and display of the result. The test discards guest RAM and reads `NK.bin` from the captured disk with mtools. An incomplete read or any byte difference from the original kit fails the test. The two cold starts use that recovered kernel with and without the stick. QEMU skips the hardware loader stage. The tests compare the MBR and system partition byte for byte and reject sector writes there during the session. LG can write to other volumes. A power cut during an LG write remains a separate risk.
+
+During either LG file scan, Update checks for cancellation before each 16 KiB block. When a stop interrupts the first scan, no child exists. Update can acknowledge once the current operation finishes. During a normal shutdown of a running preview, the launcher waits for the child to exit and checks that LG owns the foreground or the camera is visible before acknowledging. A blocked OS read or foreground call can outlast the nominal four-second wait. This wait excludes RestoreLG's own file check.
+
+Only one RestoreLG process and one LG file scan can proceed at a time. Two named mutexes reserve these activities while their handles exist. A duplicate stop client exits with code 1 before reading its own file. A competing scan reports an unverified system immediately. After a timeout, RestoreLG still attempts its own check. If Update is stuck reading a file, RestoreLG cannot check the system and returns failure. A restart loses all reservations. These safeguards cannot coordinate older builds that lack them.
+
+The file reader in `platform/wince/stock.c` pauses after each 64 KiB when more data remains. A continuous scan once delayed the reversing camera until the kernel check ended. Even with pauses, two simultaneous scans delayed the first picture by more than two guest seconds. The `restore-busy` case now starts Update during a standalone RestoreLG check and requires refusal before the prompt. The `camera-restore`, `camera-restore-ack` and `camera-restore-second` cases require a picture within one guest second and before the file result. They also check six further pictures, 20 Home samples, Radio input and a new manager heartbeat. The last case requires exactly one file report and one refused client. These thresholds apply only to QEMU. Camera timing and disk speed on the physical unit are unknown.
+
+The [fault builds](../../firmware/tests/preview_fault.c) inject startup delays, missing graphics resources or a missing watchdog, dropped input, failed termination, stalled painting and abrupt process exits. They stay outside the ZIPs. The tests open the LG radio through its tile after a return. Cold boots also exercise Home → Settings → Home and the MICOM heartbeat. Camera checks cover both reverse and the display after leaving reverse. A case requiring a cold boot never counts as a live return.
+
+The `paint-cancel` and `repaint-cancel` tests introduce a camera indication just as the first or a later successful paint ends. They require a cancelled frame and LG in front. The first case must never announce readiness. A real graphics error still fails the test and names the failed operation. This signal is local to the test process. Only the reverse trials exercise a visible camera window.
+
+### If Windows CE cannot stop the preview
+
+The launcher waits for the child's process handle to signal. A successful termination call alone proves nothing. If the child is still alive after two seconds, the launcher reports an unconfirmed stop. A late exit during fallback leaves the session in the stopping phase. Even if RestoreLG is still waiting, it receives no acknowledgement and cannot report success. The `camera-late-exit` trial checks that phase after the launcher exits. The child's watchdog can also try to terminate its own process twice. The session stays reserved while a participant holds it. A new preview cannot take over.
+
+Only one process gets a fallback attempt. If the camera window cannot be identified, the attempt ends without requesting focus. The same applies if that window changes, LG loses its window, the session leaves the stopping phase or the child exits.
+
+The fallback waits while the camera is visible or a third party owns the foreground. This includes a short reverse that ended before the fallback began. It never requests focus over that third party. An empty or unidentified foreground, or LG already in front, ends the attempt. Otherwise the same preview window or hidden camera must hold the foreground with the camera hidden for at least 250 ms.
+
+A helper checks the foreground window, the LG process and its response to a harmless window message. It checks again before requesting focus. A reply taking 750 ms or longer is discarded. The caller waits at most one second for the helper. A focus call already in progress can still block or finish after an unconfirmed result. Camera visibility can change between the checks and the switch.
+
+**Seeing LG again does not confirm that the child exited.** If the stop remains unconfirmed, the launcher returns failure. A stalled LG process or missing LG window can leave the display blocked. The passive wait has no time limit while the child remains alive and the camera or another service holds the display. The 30-second limit requests a stop. It cannot guarantee that Windows CE will complete it.
+
+A 36-second reverse on the passive fixture exposed this sequence. The camera stayed visible. After reverse, the Bluetooth service held the foreground for about 19 seconds. The screen still showed the camera warning. The fallback waited for the preview to regain the foreground before trying LG. The tests require 20 consecutive Home samples and a successful Radio tap. They also cover a lost launcher and a child that exits during reverse. These observations apply to the emulator and give no upper bound for a radio. No process restarts the head unit, changes the startup path or repairs the disk.
+
+**Why these cases matter.** The [earlier `Try.exe` study](../rollback.md#temporary-preview) reproduced a late launch, an indefinite window after losing touch or its supervisor, and CE exceptions on USB removal. The new suite removes the staging step and exercises these failure conditions against the current code. A successful session leaves the original LG startup path selected. A disk already missing that path still needs [external recovery](../backup.md#recovery-when-lg-does-not-start).
+
+**Additional timing failure.** The silent Bluetooth fixture missed a manager heartbeat after RestoreLG cancelled startup during reverse. The camera appeared within one guest second. All 20 Home samples passed. Radio opened, then the screen ignored a Home tap. Both cold starts from that disk passed. The same symptom occurred in earlier reverse trials without either project program on the stick. In a separate control without reverse or either program, the lab also missed a heartbeat after opening Radio. Normal LG startup without the desktop passed nine early Radio checks with no stick, an empty stick or the pair present. The cause remains open. These timings do not establish a safe delay.
+
+**Hardware limits.** The deadlines require a functioning CE scheduler, clock and process manager. Actual flash behaviour, low voltage, a stalled OS or LG, USB removal while loading, suspend and resume, incoming calls, camera priority and recovery access all need separate qualification on a matching spare. The preview never forces a reset. Keep vehicle testing on hold pending an external, restorable backup and independent recovery.
 
 ## Build both 9.1.3 packages
 
-The [release workflow](https://github.com/guilhem/medianav-firmware/blob/main/.github/workflows/release.yml) builds two ZIPs for interoperability testing. Both contain identical installer and recovery executables. The installer provisions the public JVC Kenwood test identity for Android Auto. See the [maintenance and recovery requirements](#assemble-a-private-913-installation-kit) before using either package.
+The preview source pair builds two ZIPs for emulator testing. Both carry the same `Update.exe` and `RestoreLG.exe`. See the [preview tests](#test-the-temporary-preview) before using a package. The destinations below describe what the release workflow publishes.
 
 | Output | Contents | Destination on release |
 | --- | --- | --- |
-| `build/medianav-9.1.3.zip` | `Install.exe` and `Restore.exe` for the existing 9.1.3 installation | Public release with SHA-256 checksum |
-| `private/medianav-9.1.3-full.zip` | Both executables plus the assembled system partition, including the original LG interface backup | Public release and [GitHub Packages](https://github.com/users/guilhem/packages/container/package/medianav-system) under `full-9.1.3-<commit SHA>` |
+| `build/medianav-9.1.3.zip` | `Update.exe` and `RestoreLG.exe` only | Public release with SHA-256 checksum |
+| `private/medianav-9.1.3-full.zip` | Preview, stock system and separate `Lab/` payload | Public release and [GitHub Packages](https://github.com/users/guilhem/packages/container/package/medianav-system) under `full-9.1.3-<commit SHA>` |
 
-Download both ZIPs and `SHA256SUMS` from the [release page](https://github.com/guilhem/medianav-firmware/releases). Run `sha256sum -c SHA256SUMS` in the download directory and expect `OK` for both files.
+For just the preview ZIP, run `make installer` in a fresh firmware checkout with the toolchain, SDK and BearSSL prepared. The target name is historical. Local `make bundles` checks both ZIPs. The release workflow also generates a combined `SHA256SUMS` file. The [first alpha](https://github.com/guilhem/medianav-firmware/releases/tag/v0.1.0-alpha.1) uses the same filenames for older programs. Never use either archive as an `upgrade.lgu` or a vehicle backup.
 
 The [GHCR package](https://github.com/users/guilhem/packages/container/package/medianav-system) also stores the original system as one gzip-compressed tar layer tagged `stock-9.1.3`. The workflow retrieves the layer by digest and verifies it before extraction. It checks the contents again before packaging. The original input archives stay out of Git and release assets.
 
@@ -124,22 +176,21 @@ make bundles STOCK="$PWD/private/stock"
 STOCK="$PWD/private/stock" python3 -B "$LAB/firmware/tests/release.py"
 ```
 
-With a prepared toolchain and extracted stock directory, run `make -j4 bundles STOCK="$STOCK"` directly. Use fresh output paths. The [release test](../../firmware/tests/release.py) compares the release files to the original system, checks both JVC packages and exercises a separate disposable identity.
+With a prepared toolchain and extracted stock directory, run `make -j4 bundles STOCK="$STOCK"` directly. Use fresh output paths. The [release test](../../firmware/tests/release.py) compares the release files to the original system, checks both packages and exercises a separate disposable identity.
 
-### Android Auto test identity in both release packages
+### Android Auto test identity in the Full lab fixture
 
 Only the packaging step receives the `MEDIANAV_JVC_TEST_PEM` environment secret. Set it to the pinned RT interoperability certificate followed by its test key. A missing or substituted identity fails the build. Never supply a private production credential here.
 
-* Both ZIPs embed the certificate and key in `Install.exe`. The installer refuses to overwrite an existing identity. `Restore.exe` contains only the file digests and sizes for these files.
-* The full ZIP also includes `unit.pem` and `unit.key` in `Storage Card/System/`. Neither package uses `phone.pin`.
+The Full test package built by `make bundles` includes `Lab/unit.pem` and `Lab/unit.key`. The preview executable contains neither file. Neither package uses `phone.pin`.
 
-**Anyone who downloads either ZIP can recover the test key.** The [public JVC identity](https://github.com/opencardev/aasdk/tree/newdev/cert) is for interoperability testing. It does not identify this project as a certified receiver. Extract the full ZIP to an empty directory and set `KIT` to its absolute path for `test-install` and `test-stock-boot`. These checks do not establish phone acceptance.
+**Anyone with the Full test package can recover the test key.** The [public JVC identity](https://github.com/opencardev/aasdk/tree/newdev/cert) is for interoperability testing. It does not identify this project as a certified receiver. Extract the full ZIP to an empty directory and set `KIT` to its absolute path for `test-install` and `test-stock-boot`. These checks do not establish phone acceptance.
 
 For a separate local ZIP containing an authorized receiver identity, supply `STOCK` and `MEDIANAV_UNIT_PEM`, then run `make release`. The output is `private/medianav-9.1.3.zip`. Never upload this credential-bearing archive.
 
 ## Phone authentication and driving state
 
-The dashboard needs its own local `unit.pem` and `unit.key` beside `AppMain.exe`. These identify the receiver to the phone. Keep both out of Git. The standalone overlay omits these files. The release ZIPs include the public test identity described above.
+The dashboard needs its own local `unit.pem` and `unit.key` beside `AppMain.exe`. These identify the receiver to the phone. Keep both out of Git. The standalone overlay omits these files. The Full test package includes the public test identity described above.
 
 The public overlay verifies the phone against the Google root only. [The receiver adapter](https://github.com/guilhem/medianav-firmware/blob/main/projection/rt_session.c) checks the root fingerprint, the phone's certificate chain, dates and organization. The guest needs a correct UTC clock.
 

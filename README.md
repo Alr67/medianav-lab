@@ -18,6 +18,8 @@ Look for `PASS` after the video color conversion check and `OK` in the Python te
 
 ## Test the firmware dashboard
 
+**Keep the ZIPs on disposable emulator disks.** The published alpha's recovery tool [reported success despite damage to a startup file](docs/rollback.md) in a simulated fault. Review [how LG starts](docs/recovery.md) before interpreting a successful QEMU boot.
+
 To test the replacement 9.1.3 dashboard, clone [Media Nav Firmware](https://github.com/guilhem/medianav-firmware) beside the lab. Run these commands from the lab checkout.
 
 ```sh
@@ -42,7 +44,7 @@ python3 rom/run.py inspect private/NK.bin
 python3 rom/run.py boot private/NK.bin --desktop --display
 ```
 
-When the desktop appears, open **My Device** to browse the guest. To launch the dashboard through the original manager, follow the [firmware test guide](docs/firmware/build.md#boot-in-qemu) for the additional private files and `make test-firmware-appmain`.
+When the desktop appears, open **My Device** to browse the guest. This desktop is selected by the simulator. Its availability on a failed radio is unverified. To launch the dashboard through the original manager, follow the [firmware test guide](docs/firmware/build.md#boot-in-qemu) for the additional private files and `make test-firmware-appmain`.
 
 Use disposable guest disks and keep images, credentials and logs private. Emulator tests leave physical hardware and real-phone compatibility unverified.
 

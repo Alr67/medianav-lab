@@ -185,7 +185,7 @@ To open the mapping without creating it, call `CreateFileMappingW` with a maximu
 
 A replacement would receive the same 13 data frames. It would also have to take over radio, audio source switching, volume, power states, keys and the camera.
 
-MicomManager sends command `0xFF` every 7.5 seconds from its watchdog thread. The MICOM counts periods without this command, using a timer value of 1000 that is probably in milliseconds, and calls an action at 26. That action was not identified. A restart of the unit is plausible, so do not stop MicomManager on a car.
+During normal operation MicomManager sends command `0xFF` about every 7.5 seconds from its watchdog thread. At a missed-signal count of 26, the MICOM calls a power-management sequence also reached during shutdown. The counter units and the effect on the processor's reset line remain unverified. The manager continued sending heartbeats during [black-screen tests](recovery.md#eleven-windows-ce-boots). This signal alone cannot establish that the LG interface works. Do not stop MicomManager on a car.
 
 Changing the MICOM firmware could leave the unit unable to start. This page does not cover it.
 
@@ -211,7 +211,7 @@ The original RVC library has no embedded PE resource directory (REA `inspect_pe_
 
 ## What to verify next
 
-Record `MgrMcmShm` on the car from a USB stick, read-only, to learn which frames that vehicle sends and whether its `DRIVE` option is on.
+The frames available on a specific vehicle and its `DRIVE` configuration remain unknown. Use existing authorised recordings or simulated inputs. Running a reader on a vehicle would require separate hardware qualification. See the [power and recovery limits](recovery.md#what-happens-when-power-changes).
 
 ## Where the evidence is
 
@@ -233,7 +233,7 @@ Addresses let another developer repeat the analysis with their own copy of the p
 | Watchdog thread | MicomManager | `0x19140` |
 | Startup configuration and `DRIVE` | MicomManager | `0x22EB8`, `0x166A4`, `0x1713C` |
 | Speed request from navigation | MicomManager | `0x297C8` |
-| Missing watchdog command | MICOM | `0x1A9A9`, `0x1B8A5` |
+| Missing watchdog command and power sequence | MICOM | `0x1A9A9`, `0x1B8A5`, `0x1A9DD`, `0x1ED4F` |
 
 SHA-256 of the analysed files
 
